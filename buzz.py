@@ -32,6 +32,8 @@ DEFAULTS = {
 }
 
 ALERT_CHAR = "00002a06-0000-1000-8000-00805f9b34fb"  # Immediate Alert level
+NEW_ALERT_CHAR = "00002a46-0000-1000-8000-00805f9b34fb"  # standard New Alert
+CHUNK_CHAR = "00000020-0000-3512-2118-0009af100700"  # Huami chunked transfer (text notifications)
 AUTH_CHAR = "00000009-0000-3512-2118-0009af100700"   # FEE1 service auth
 
 
@@ -66,6 +68,30 @@ class Blip:
             dur, self.start = self.last - self.start, None
             return dur <= self.max
         return False
+
+
+def notification_payload(title, body):
+    """SMS-style alert: 05 01, title, 00, body, then the empty source name the Mi Band 3 needs."""
+    b = (title.encode()[:32] or b" ") + b"\x00" + body.encode()
+    return b"\x05\x01" + b[:228].decode(errors="ignore").encode() + b"\x00 \x00"
+
+
+def chunks(payload, size, counter=0):
+    """Split a payload into Huami chunks: 00, flags (0x40 middle, 0x80 last, 0xC0 only), counter."""
+    parts = [payload[i:i + size] for i in range(0, len(payload), size)] or [b""]
+    out = []
+    for i, p in enumerate(parts):
+        last = i == len(parts) - 1
+        flags = (0x80 if last else 0) | (0x40 if (i > 0 and not last) or len(parts) == 1 else 0)
+        out.append(bytes([0, flags, (counter + i) & 0xFF]) + p)
+    return out
+
+
+def shape(text):
+    """Persian/Arabic: join letters into their presentation forms and put them in display order."""
+    import arabic_reshaper
+    from bidi.algorithm import get_display
+    return get_display(arabic_reshaper.reshape(text))
 
 
 class Debounce:
@@ -288,7 +314,7 @@ class Band:
 
     def __init__(self, cfg, pair=False):
         self.cfg, self.pair = cfg, pair
-        self.ready, self.client = asyncio.Event(), None
+        self.ready, self.client, self.chunk_no = asyncio.Event(), None, 0
 
     async def keep(self):
         from bleak import BleakClient
@@ -310,10 +336,25 @@ class Band:
 
     async def buzz(self):
         try:
-            await asyncio.wait_for(self.ready.wait(), 30)  # cold connect can take 10+ s
+            await asyncio.wait_for(self.ready.wait(), 60)  # cold connect 10+ s, plus a tap when pairing
             await self.client.write_gatt_char(ALERT_CHAR, b"\x02", response=False)
         except Exception as e:
             LOG(f"buzz failed: {e!r}")
+
+    async def notify(self, title, body, via="alert"):
+        """Show a text message on the band (format copied from Gadgetbridge). via: chunk | alert (0x2A46)."""
+        try:
+            await asyncio.wait_for(self.ready.wait(), 60)
+            if via == "alert":
+                await self.client.write_gatt_char(NEW_ALERT_CHAR, notification_payload(title, body), response=True)  # 2A46 is write-with-response only
+                return
+            char = self.client.services.get_characteristic(CHUNK_CHAR)
+            size = max(self.client.mtu_size - 3 - 3, 17)  # ATT overhead + 3-byte chunk header
+            for c in chunks(notification_payload(title, body), size, self.chunk_no):
+                await self.client.write_gatt_char(char, c, response="write-without-response" not in char.properties)
+                self.chunk_no = (self.chunk_no + 1) & 0xFF
+        except Exception as e:
+            LOG(f"notify failed: {e!r}")
 
 
 async def test_once(cfg, pair=False):
@@ -322,6 +363,21 @@ async def test_once(cfg, pair=False):
     await band.buzz()
     LOG("buzz sent - did the band vibrate?")
     await asyncio.sleep(2)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+async def text_test(cfg, via="alert"):
+    """Send an English message, then the same Persian text raw and shaped; the user reports what shows."""
+    band = Band(cfg)
+    task = asyncio.create_task(band.keep())
+    persian = ("سلام", "این یک پیام آزمایشی است. پ چ ژ گ ک ی")
+    for label, (t, b) in [("1 english", ("BandBuzz", "Hello, this is a test")),
+                          ("2 persian raw", persian),
+                          ("3 persian shaped", (shape(persian[0]), shape(persian[1])))]:
+        LOG(f"sending {label}")
+        await band.notify(t, b, via)
+        await asyncio.sleep(8)
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
 
@@ -417,6 +473,8 @@ def main(cmd, flags):
             print(*r)
     elif cmd == "test":
         asyncio.run(test_once(cfg, "--pair" in flags))
+    elif cmd == "texttest":
+        asyncio.run(text_test(cfg, "chunk" if "--chunk" in flags else "alert"))
     elif cmd in ("meter", "match"):
         cfg["match_sounds"] = cmd == "match"
         audio_worker(cfg, lambda why: print("HIT", why), threading.Event(), True)

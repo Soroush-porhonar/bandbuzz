@@ -62,3 +62,14 @@ assert other[0] < 0.9, other
 noise_only = m.best(rng.normal(0, 0.05, 16000 * 2))
 assert noise_only[0] < 0.5, noise_only
 print("ok", round(same[0], 2), round(quiet[0], 2), round(other[0], 2), round(noise_only[0], 2))
+
+# --- text notification framing ---
+from buzz import chunks, notification_payload, shape
+p = notification_payload("Ali", "Hi")
+assert p == b"\x05\x01Ali\x00Hi\x00 \x00", p
+assert chunks(b"abc", 17, 5) == [b"\x00\xc0\x05abc"]                      # one chunk: 0x40|0x80
+assert chunks(b"a" * 40, 17, 0) == [b"\x00\x00\x00" + b"a" * 17, b"\x00\x40\x01" + b"a" * 17, b"\x00\x80\x02" + b"a" * 6]
+assert len(notification_payload("t", "ب" * 300)) <= 2 + 228 + 3             # long Persian body is cut on a character
+notification_payload("t", "ب" * 300).decode()                                 # and stays valid UTF-8
+assert shape("سلام") != "سلام"                                                # letters got joined/reordered
+print("framing ok")

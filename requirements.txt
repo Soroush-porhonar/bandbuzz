@@ -10,3 +10,5 @@ winrt-Windows.Foundation.Collections
 winrt-Windows.ApplicationModel
 winrt-Windows.UI.Notifications
 winrt-Windows.UI.Notifications.Management
+arabic-reshaper
+python-bidi

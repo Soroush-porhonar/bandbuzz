@@ -103,3 +103,13 @@ assert in_quiet({**q, "quiet_from": "13:00", "quiet_to": "14:00"}, at(13, 30)) a
 assert has_word([], "x") and has_word(["Urgent"], "Mail", "this is URGENT") and not has_word(["urgent"], "Mail", "hello")
 assert exited({"a.exe", "b.exe"}, {"b.exe"}, ["A.exe", "c.exe"]) == ["a.exe"] and exited(set(), set(), ["a.exe"]) == []
 print("rules ok")
+
+# --- per-app vibration patterns ---
+from buzz import pick_pattern, PATTERNS
+r = ["Telegram=double", "newmessage = triple", "bad=nope", "=long"]
+assert pick_pattern(r, "Telegram Desktop", "hi") == "double"
+assert pick_pattern(r, "BandBuzz", "newmessage.wav") == "triple"
+assert pick_pattern(r, "Mail", "x") is None and pick_pattern([], "Telegram") is None   # unknown pattern / empty key never match
+assert pick_pattern(["bad=nope", "mail=long"], "Mail") == "long"                       # a bad rule doesn't hide a later good one
+assert all(on > 0 for p in PATTERNS.values() for on, off in p)
+print("patterns ok")

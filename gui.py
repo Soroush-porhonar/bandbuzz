@@ -297,9 +297,19 @@ qg = ttk.Frame(quiet)
 qg.pack(fill="x")
 entry(qg, 0, "From (HH:MM)", "quiet_from", buzz.minutes)
 entry(qg, 1, "To (HH:MM)", "quiet_to", buzz.minutes)
+pat = list_editor(rules, "Vibration pattern per app or sound", "app_patterns",
+                  "e.g. telegram=double. Vibrates instead of showing text.")
+pat.pack(fill="x", pady=(8, 0))
+tryit = ttk.Frame(rules)
+tryit.pack(fill="x")
+ttk.Label(tryit, text="Try on the band:").pack(side="left")
+for name in buzz.PATTERNS:
+    b = ttk.Button(tryit, text=name, width=7, command=lambda n=name: bg(buzz.vibe_once, cfg, n))
+    b.pack(side="left", padx=2)
+    band_buttons.append(b)
 list_editor(rules, "Buzz when one of these programs closes", "watch_exit",
             "e.g. blender.exe, handbrake.exe: a long job is done.").pack(fill="both", expand=True, pady=8)
-misc = ttk.Frame(rules)
+misc = ttk.Frame(tabs["Notifications"])
 misc.pack(fill="x")
 field(misc, 0, "Min seconds between buzzes", "debounce_sec", float, 0, 60, 0.5)
 
@@ -323,7 +333,7 @@ toggle = ttk.Button(head, text="Start", style="Start.TButton")
 toggle.pack(side="left")
 state_label = ttk.Label(head, textvariable=status, font=("Segoe UI", 11, "bold"), foreground="gray")
 state_label.pack(side="left", padx=12)
-log = tk.Text(bottom, height=5, state="disabled", relief="flat", background="#f5f6f8", font=("Consolas", 9))
+log = tk.Text(bottom, height=4, state="disabled", relief="flat", background="#f5f6f8", font=("Consolas", 9))
 log.pack(fill="both", expand=True, pady=(8, 0))
 
 

@@ -35,6 +35,7 @@ DEFAULTS = {
     "quiet": False,                # quiet hours: nothing buzzes between quiet_from and quiet_to (HH:MM)
     "quiet_from": "22:00",
     "quiet_to": "08:00",
+    "app_patterns": [],            # "text=pattern", e.g. "telegram=double": matching alerts vibrate that pattern, no text
     "watch_exit": [],              # program names (e.g. blender.exe): buzz when one of them closes
     # settings stored on the band itself (the GUI's "Band settings" panel writes them with Apply)
     "band_lang": "en_US",
@@ -174,6 +175,25 @@ def time_bytes(t=None):
     tz = (t.tm_gmtoff // 900) & 0xFF  # quarter hours, DST included
     return bytes([t.tm_year & 0xFF, t.tm_year >> 8, t.tm_mon, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec,
                   t.tm_wday + 1, 0, 0, tz])
+
+
+PATTERNS = {  # (vibrate ms, pause ms) steps
+    "single": [(400, 0)],
+    "double": [(200, 200), (200, 0)],
+    "triple": [(200, 200), (200, 200), (200, 0)],
+    "long": [(1500, 0)],
+    "sos": [(150, 150)] * 3 + [(500, 150)] * 3 + [(150, 0)] * 3,
+}
+
+
+def pick_pattern(rules, *texts):
+    """First "text=pattern" rule whose text is in the alert's words -> pattern name, else None."""
+    blob = " ".join(texts).lower()
+    for r in rules:
+        key, _, name = r.partition("=")
+        if key.strip() and name.strip().lower() in PATTERNS and key.strip().lower() in blob:
+            return name.strip().lower()
+    return None
 
 
 def minutes(hhmm):
@@ -449,6 +469,17 @@ class Band:
         except Exception as e:
             LOG(f"buzz failed: {e!r}")
 
+    async def vibrate(self, name):
+        try:
+            await asyncio.wait_for(self.ready.wait(), 60)
+            for on, off in PATTERNS[name]:
+                await self.client.write_gatt_char(ALERT_CHAR, b"\x02", response=False)
+                await asyncio.sleep(on / 1000)
+                await self.client.write_gatt_char(ALERT_CHAR, b"\x00", response=False)
+                await asyncio.sleep(off / 1000)
+        except Exception as e:
+            LOG(f"vibrate failed: {e!r}")
+
     async def notify(self, title, body, via="alert"):
         """Show a text message on the band (format copied from Gadgetbridge). via: chunk | alert (0x2A46)."""
         title, body = band_text(title, body)
@@ -499,6 +530,16 @@ async def apply_settings(cfg, cmds=None, sync_time=True):
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+async def vibe_once(cfg, name):
+    band = Band(cfg)
+    task = asyncio.create_task(band.keep())
+    await band.vibrate(name)
+    LOG(f"{name} sent")
+    await asyncio.sleep(1)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
 
 
 async def text_test(cfg, via="alert"):
@@ -624,7 +665,10 @@ class Engine:
                 if deb.allow(time.monotonic()):
                     title, body = why if isinstance(why, tuple) else ("BandBuzz", why.replace("sound ", "", 1).split(" (")[0])
                     LOG(f"buzz: {title} {body!r}")
-                    if self.cfg["send_text"]:
+                    pattern = pick_pattern(self.cfg["app_patterns"], title, body)
+                    if pattern:
+                        await band.vibrate(pattern)
+                    elif self.cfg["send_text"]:
                         await band.notify(title, body)
                     else:
                         await band.buzz()
@@ -648,6 +692,8 @@ def main(cmd, flags):
     elif cmd == "apply":  # write the settings in config.json; `apply en_US` only sets the language
         c = {**cfg, "band_lang": flags[0]} if flags else cfg
         asyncio.run(apply_settings(cfg, settings_cmds(c)[:1] if flags else None, not flags))
+    elif cmd == "vibe":  # python buzz.py vibe double
+        asyncio.run(vibe_once(cfg, flags[0] if flags and flags[0] in PATTERNS else "single"))
     elif cmd == "texttest":
         asyncio.run(text_test(cfg, "chunk" if "--chunk" in flags else "alert"))
     elif cmd in ("meter", "match"):

@@ -71,5 +71,6 @@ assert chunks(b"abc", 17, 5) == [b"\x00\xc0\x05abc"]                      # one 
 assert chunks(b"a" * 40, 17, 0) == [b"\x00\x00\x00" + b"a" * 17, b"\x00\x40\x01" + b"a" * 17, b"\x00\x80\x02" + b"a" * 6]
 assert len(notification_payload("t", "ب" * 300)) <= 2 + 228 + 3             # long Persian body is cut on a character
 notification_payload("t", "ب" * 300).decode()                                 # and stays valid UTF-8
-assert shape("سلام") != "سلام"                                                # letters got joined/reordered
+assert shape("سلام") != "سلام"
+assert shape("این یک پیام آزمایشی است", 8).count("\n") >= 2 and shape("سلام", None).count("\n") == 0   # we wrap lines ourselves                                                # letters got joined/reordered
 print("framing ok")

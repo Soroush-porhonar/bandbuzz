@@ -87,12 +87,28 @@ def chunks(payload, size, counter=0):
     return out
 
 
-def shape(text):
-    """Persian/Arabic: join letters into their presentation forms and put them in display order."""
+def shape(text, cells=8, space=7):
+    """Persian/Arabic for the band: join letters into presentation forms, put each line in display order.
+    The band wraps text itself, in logical order, which scrambles RTL lines, so we wrap here
+    (a line holds `cells` 10 px glyphs, 8 on a Mi Band 3; `space` is a space's width in px, guessed
+    as 7: the band fit 5 letters + 4 spaces) and join lines with newlines. cells=None: one line (titles)."""
     import arabic_reshaper
     from bidi.algorithm import get_display
-    shaped = arabic_reshaper.reshape(text).replace("\u200c", "").replace("\u200d", "")  # no glyph on the band
-    return get_display(shaped)
+    out = []
+    for para in text.split("\n"):
+        words = [arabic_reshaper.reshape(w).replace("\u200c", "").replace("\u200d", "") for w in para.split(" ")]
+        lines, cur, w = [], [], 0
+        for word in words:
+            for part in ([word] if cells is None else [word[i:i + cells] for i in range(0, max(len(word), 1), cells)]):
+                need = len(part) * 10 + (space if cur else 0)
+                if cur and cells is not None and w + need > cells * 10:
+                    lines.append(cur)
+                    cur, w, need = [], 0, len(part) * 10
+                cur.append(part)
+                w += need
+        lines.append(cur)
+        out += [get_display(" ".join(l)) for l in lines]
+    return "\n".join(out)
 
 
 class Debounce:
@@ -375,7 +391,7 @@ async def text_test(cfg, via="alert"):
     persian = ("سلام", "این یک پیام آزمایشی است. پ چ ژ گ ک ی")
     for label, (t, b) in [("1 english", ("BandBuzz", "Hello, this is a test")),
                           ("2 persian raw", persian),
-                          ("3 persian shaped", (shape(persian[0]), shape(persian[1])))]:
+                          ("3 persian shaped", (shape(persian[0], None), shape(persian[1])))]:
         LOG(f"sending {label}")
         await band.notify(t, b, via)
         await asyncio.sleep(8)

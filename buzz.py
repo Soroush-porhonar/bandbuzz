@@ -91,7 +91,8 @@ def shape(text):
     """Persian/Arabic: join letters into their presentation forms and put them in display order."""
     import arabic_reshaper
     from bidi.algorithm import get_display
-    return get_display(arabic_reshaper.reshape(text))
+    shaped = arabic_reshaper.reshape(text).replace("\u200c", "").replace("\u200d", "")  # no glyph on the band
+    return get_display(shaped)
 
 
 class Debounce:

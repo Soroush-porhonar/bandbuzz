@@ -202,6 +202,7 @@ list_editor(right, "Apps whose audio counts (Remote Desktop)", "rdp_processes",
 notif = ttk.LabelFrame(right, text="Windows notifications", padding=6)
 notif.pack(fill="both", expand=True, pady=8)
 check(notif, "Buzz for notifications", "toasts")
+check(notif, "Show the message text on the band (off = only vibrate)", "send_text")
 check(notif, "...from every app (off = only the apps below)", "toast_all")
 list_editor(notif, "Apps", "toast_apps", "Part of the app name, e.g. telegram.").pack(fill="both", expand=True)
 

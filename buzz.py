@@ -25,6 +25,7 @@ DEFAULTS = {
     "match_score": 0.90,           # 0..1 similarity needed to count as the same sound
     "threshold": 0.05,             # peak level (0..1) that counts as a sound when not matching
     "max_sound_sec": 3.0,          # when not matching, longer sounds (video, calls) are ignored
+    "send_text": True,             # show the message on the band; False = only vibrate
     "toasts": True,                # watch Windows notifications
     "toast_all": True,             # True: every toast buzzes; False: only apps in toast_apps
     "toast_apps": [],              # lowercase substrings of app names
@@ -109,6 +110,15 @@ def shape(text, cells=8, space=7):
         lines.append(cur)
         out += [get_display(" ".join(l)) for l in lines]
     return "\n".join(out)
+
+
+def band_text(title, body):
+    """Cut to what fits on the band and shape Persian/Arabic (a 3-byte glyph each, so cut shorter)."""
+    rtl = any("\u0600" <= c <= "\u06ff" for c in title + body)
+    title, body = title.strip(), body.strip()
+    if rtl:
+        return shape(title[:10], None), shape(body[:70])
+    return title, body[:200]
 
 
 class Debounce:
@@ -360,6 +370,7 @@ class Band:
 
     async def notify(self, title, body, via="alert"):
         """Show a text message on the band (format copied from Gadgetbridge). via: chunk | alert (0x2A46)."""
+        title, body = band_text(title, body)
         try:
             await asyncio.wait_for(self.ready.wait(), 60)
             if via == "alert":
@@ -385,13 +396,11 @@ async def test_once(cfg, pair=False):
 
 
 async def text_test(cfg, via="alert"):
-    """Send an English message, then the same Persian text raw and shaped; the user reports what shows."""
+    """Send an English and a Persian message (notify() shapes the Persian); the user reports what shows."""
     band = Band(cfg)
     task = asyncio.create_task(band.keep())
-    persian = ("سلام", "این یک پیام آزمایشی است. پ چ ژ گ ک ی")
-    for label, (t, b) in [("1 english", ("BandBuzz", "Hello, this is a test")),
-                          ("2 persian raw", persian),
-                          ("3 persian shaped", (shape(persian[0], None), shape(persian[1])))]:
+    for label, (t, b) in [("english", ("BandBuzz", "Hello, this is a test")),
+                          ("persian", ("سلام", "این یک پیام آزمایشی است. پ چ ژ گ ک ی"))]:
         LOG(f"sending {label}")
         await band.notify(t, b, via)
         await asyncio.sleep(8)
@@ -403,6 +412,14 @@ async def scan_band():
     from bleak import BleakScanner
     found = await BleakScanner.discover(timeout=10, return_adv=True)
     return sorted(((d.address, d.name or "?", ad.rssi) for d, ad in found.values()), key=lambda r: -r[2])
+
+
+def toast_text(n):
+    """The text lines of a Windows toast, one per line."""
+    try:
+        return "\n".join(e.text for e in n.notification.visual.get_binding("ToastGeneric").get_text_elements() if e.text)
+    except Exception:
+        return ""
 
 
 # ---- engine -----------------------------------------------------------------
@@ -440,9 +457,12 @@ class Engine:
             if await listener.request_access_async() != UserNotificationListenerAccessStatus.ALLOWED:
                 raise RuntimeError("Windows denied notification access")
 
+            notes = {}
+
             async def current():
-                return {n.id: n.app_info.display_info.display_name
-                        for n in await listener.get_notifications_async(NotificationKinds.TOAST)}
+                notes.clear()
+                notes.update({n.id: n for n in await listener.get_notifications_async(NotificationKinds.TOAST)})
+                return {i: n.app_info.display_info.display_name for i, n in notes.items()}
 
             seen = set(await current())
             while True:
@@ -452,7 +472,7 @@ class Engine:
                         c = self.cfg
                         LOG(f"toast from {name}")
                         if c["toasts"] and (c["toast_all"] or any(a.lower() in name.lower() for a in c["toast_apps"])):
-                            q.put_nowait(f"toast {name}")
+                            q.put_nowait((name, toast_text(notes[i])))
                 await asyncio.sleep(1)
         except asyncio.CancelledError:
             raise
@@ -473,8 +493,12 @@ class Engine:
                 why = await q.get()
                 deb.sec = self.cfg["debounce_sec"]
                 if deb.allow(time.monotonic()):
-                    LOG(f"buzz: {why}")
-                    await band.buzz()
+                    title, body = why if isinstance(why, tuple) else ("BandBuzz", why.replace("sound ", "", 1).split(" (")[0])
+                    LOG(f"buzz: {title} {body!r}")
+                    if self.cfg["send_text"]:
+                        await band.notify(title, body)
+                    else:
+                        await band.buzz()
         finally:
             stop.set()
             for j in jobs:
@@ -484,6 +508,8 @@ class Engine:
 
 
 def main(cmd, flags):
+    if sys.stdout:  # Persian text in log lines must not crash a cp1252 console
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     cfg = load_config()
     if cmd == "scan":
         for r in asyncio.run(scan_band()):

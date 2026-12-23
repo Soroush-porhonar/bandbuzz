@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 
 import buzz
-from buzz import Blip, Debounce, Matcher, to_sr
+from buzz import Blip, Debounce, Matcher, band_text, to_sr
 
 
 def run(blip, peaks, step=0.1):
@@ -74,3 +74,7 @@ notification_payload("t", "ب" * 300).decode()                                 #
 assert shape("سلام") != "سلام"
 assert shape("این یک پیام آزمایشی است", 8).count("\n") >= 2 and shape("سلام", None).count("\n") == 0   # we wrap lines ourselves                                                # letters got joined/reordered
 print("framing ok")
+t, b = band_text("سلام", "این یک پیام آزمایشی است")
+assert "\n" in b and t != "سلام"                      # Persian gets shaped and wrapped
+assert band_text("Hi", "x" * 500) == ("Hi", "x" * 200)  # English is only cut
+print("band_text ok")

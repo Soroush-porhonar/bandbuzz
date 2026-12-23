@@ -7,6 +7,8 @@ I built it for working over Remote Desktop: the chat app on the remote machine p
 - **Sound matching:** drop `.wav` files of the sounds you want into `sounds/`. BandBuzz compares what your speakers play with them and buzzes at a similarity of 90% or more (adjustable). It ignores volume.
 - **Only the Remote Desktop app counts:** audio is only checked while the Remote Desktop client (`mstsc.exe`, `msrdc.exe`) is making sound, so music and calls elsewhere don't trigger it.
 - **Windows notifications:** buzz for every notification, or only for apps you name.
+- **Message text on the band:** Windows notifications show their app and text on the band's screen (turn it off to only vibrate). Sound hits show the sound's name.
+- **Persian / Arabic text:** the band's own font has no Arabic script, so `fontpatch.py` builds a patched font file with the letters added (see below). BandBuzz joins the letters and wraps lines in the right order.
 - **Window to change everything:** add and remove sounds and apps, tune the settings, start and stop. No file editing.
 
 ## Setup
@@ -31,8 +33,12 @@ Command line, if you prefer: `python buzz.py scan | test [--pair] | meter | matc
 - Sound matching listens to the default speakers. Loud local audio at the same moment as the sound lowers the score.
 - Sounds must be uncompressed `.wav` (8, 16 or 32-bit PCM).
 - Your settings and the band's key live in `config.json`, and your sounds in `sounds/`. Neither is committed.
-- The band only buzzes; it doesn't show message text.
+- Text goes to the band in the standard notification format; the band vibrates and shows it. Long messages are cut (about 200 English or 70 Persian characters).
 - Not affiliated with Xiaomi. Uses the band's standard BLE alert and its Mi Band 2/3 login handshake.
+
+## Persian text on the band
+
+The stock Mi Band 3 font (`.ft` file from the Mi Fit app) has Arabic-script glyphs only in a table the notification screen doesn't read. `python fontpatch.py Mili_wuhan.ft Mili_wuhan_fa.ft` copies those glyphs into the table it does read, leaves English as it is, and checks that the file still parses. Then flash the new `.ft` with Gadgetbridge (Android). **Keep the original `.ft` to flash back, and flash only the font, never firmware, unless you know what you're doing.** The band forgets its pairing after a flash, so pair it again. I haven't tested other band models or hardware revisions. The font files are Xiaomi's and are not in this repo.
 
 ## Tests
 

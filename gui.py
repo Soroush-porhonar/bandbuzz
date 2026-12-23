@@ -1,0 +1,257 @@
+"""BandBuzz window: edit sounds, apps and settings, start/stop the watcher. Run: python gui.py"""
+import asyncio
+import queue
+import shutil
+import threading
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+from pathlib import Path
+
+import buzz
+
+cfg = buzz.load_config()
+engine = buzz.Engine(cfg)
+logq = queue.Queue()
+buzz.LOG = logq.put
+
+root = tk.Tk()
+root.title("BandBuzz")
+root.minsize(760, 560)
+
+
+def save():
+    buzz.save_config(cfg)
+
+
+def bg(coro_fn, *args):
+    """Run an async job (scan/pair/test) off the GUI thread; errors go to the log."""
+    def job():
+        try:
+            return asyncio.run(coro_fn(*args))
+        except Exception as e:
+            buzz.LOG(f"error: {e!r}")
+    threading.Thread(target=job, daemon=True).start()
+
+
+class Editor(ttk.LabelFrame):
+    """A list with Add/Remove (+ optional extra buttons). `items()` -> list of str."""
+
+    def __init__(self, parent, title, items, add, remove, entry=True, extra=()):
+        super().__init__(parent, text=title, padding=6)
+        self.items, self.add_fn, self.remove_fn = items, add, remove
+        self.lb = tk.Listbox(self, height=5, exportselection=False)
+        self.lb.grid(row=0, column=0, columnspan=4, sticky="nsew")
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+        self.text = tk.StringVar()
+        col = 0
+        if entry:
+            e = ttk.Entry(self, textvariable=self.text)
+            e.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+            e.bind("<Return>", lambda _: self.add())
+            col = 1
+        ttk.Button(self, text="Add" if entry else "Add...", command=self.add).grid(row=1, column=col, pady=(4, 0))
+        ttk.Button(self, text="Remove", command=self.remove).grid(row=1, column=col + 1, pady=(4, 0))
+        for i, (label, fn) in enumerate(extra):
+            ttk.Button(self, text=label, command=lambda fn=fn: self.selected() and fn(self.selected())).grid(
+                row=1, column=col + 2 + i, pady=(4, 0))
+        self.refresh()
+
+    def selected(self):
+        s = self.lb.curselection()
+        return self.lb.get(s[0]) if s else None
+
+    def refresh(self):
+        self.lb.delete(0, "end")
+        for i in self.items():
+            self.lb.insert("end", i)
+
+    def add(self):
+        self.add_fn(self.text.get().strip())
+        self.text.set("")
+        self.refresh()
+
+    def remove(self):
+        if self.selected():
+            self.remove_fn(self.selected())
+            self.refresh()
+
+
+def list_editor(parent, title, key, hint):
+    def add(t):
+        if t and t.lower() not in [x.lower() for x in cfg[key]]:
+            cfg[key].append(t)
+            save()
+
+    def remove(t):
+        cfg[key].remove(t)
+        save()
+
+    f = Editor(parent, title, lambda: cfg[key], add, remove)
+    ttk.Label(f, text=hint, foreground="gray").grid(row=2, column=0, columnspan=4, sticky="w")
+    return f
+
+
+def sound_editor(parent):
+    SOUNDS = buzz.SOUNDS
+
+    def add(_):
+        for p in filedialog.askopenfilenames(title="Pick sound files", filetypes=[("WAV sounds", "*.wav")]):
+            try:
+                buzz.read_wav(Path(p))  # reject unreadable files now, not later
+            except Exception as e:
+                messagebox.showerror("Sound not usable", f"{p}\n\n{e}\n\nUse an uncompressed PCM .wav file.")
+                continue
+            SOUNDS.mkdir(exist_ok=True)
+            shutil.copy(p, SOUNDS)
+
+    def remove(name):
+        if messagebox.askyesno("Remove sound", f"Delete {name} from the sounds folder?"):
+            (SOUNDS / name).unlink()
+
+    def play(name):
+        import winsound
+        winsound.PlaySound(str(SOUNDS / name), winsound.SND_FILENAME | winsound.SND_ASYNC)
+
+    SOUNDS.mkdir(exist_ok=True)
+    return Editor(parent, "Sounds that buzz the band (.wav in the sounds folder)",
+                  lambda: [p.name for p in sorted(SOUNDS.glob("*.wav"))], add, remove, entry=False,
+                  extra=[("Play", play)])
+
+
+def field(parent, row, label, key, cast, lo=None, hi=None, step=None):
+    var = tk.StringVar(value=str(cfg[key]))
+
+    def changed(*_):
+        try:
+            cfg[key] = cast(var.get())
+            save()
+        except ValueError:
+            pass  # half-typed number; keep the last good value
+
+    var.trace_add("write", changed)
+    ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w")
+    ttk.Spinbox(parent, textvariable=var, from_=lo, to=hi, increment=step, width=8).grid(row=row, column=1, sticky="e")
+
+
+def check(parent, label, key):
+    var = tk.BooleanVar(value=cfg[key])
+
+    def changed(*_):
+        cfg[key] = var.get()
+        save()
+
+    var.trace_add("write", changed)
+    ttk.Checkbutton(parent, text=label, variable=var).pack(anchor="w")
+
+
+# ---- layout ---------------------------------------------------------------
+left, right = ttk.Frame(root, padding=8), ttk.Frame(root, padding=8)
+left.grid(row=0, column=0, sticky="nsew")
+right.grid(row=0, column=1, sticky="nsew")
+root.columnconfigure((0, 1), weight=1)
+root.rowconfigure(0, weight=1)
+
+band = ttk.LabelFrame(left, text="Mi Band", padding=6)
+band.pack(fill="x")
+mac = tk.StringVar(value=cfg["band_mac"])
+mac.trace_add("write", lambda *_: (cfg.update(band_mac=mac.get().strip()), save()))
+ttk.Entry(band, textvariable=mac, width=20).grid(row=0, column=0, columnspan=3, sticky="ew")
+band_buttons = [
+    ttk.Button(band, text="Find band...", command=lambda: bg(find_dialog)),
+    ttk.Button(band, text="Pair (tap band)", command=lambda: bg(buzz.test_once, cfg, True)),
+    ttk.Button(band, text="Test buzz", command=lambda: bg(buzz.test_once, cfg, False)),
+]
+for i, b in enumerate(band_buttons):
+    b.grid(row=1, column=i, pady=(4, 0), sticky="ew")
+ttk.Label(band, text="Pair once per band, then Test buzz. Empty address = auto-find.",
+          foreground="gray").grid(row=2, column=0, columnspan=3, sticky="w")
+
+
+async def find_dialog():
+    buzz.LOG("scanning for 10 s...")
+    rows = await buzz.scan_band()
+    root.after(0, lambda: pick_device(rows))
+
+
+def pick_device(rows):
+    win = tk.Toplevel(root)
+    win.title("Pick your band (double-click)")
+    lb = tk.Listbox(win, width=50, height=12)
+    lb.pack(fill="both", expand=True)
+    for a, n, rssi in rows:
+        lb.insert("end", f"{a}  {n}  ({rssi} dBm)")
+    lb.bind("<Double-Button-1>", lambda _: (mac.set(lb.get(lb.curselection()[0]).split()[0]), win.destroy()))
+
+
+sound_editor(left).pack(fill="both", expand=True, pady=8)
+
+trig = ttk.LabelFrame(left, text="Sound settings", padding=6)
+trig.pack(fill="x")
+check(trig, "Only buzz for the sounds above (off = any short sound from the RDP app)", "match_sounds")
+grid = ttk.Frame(trig)
+grid.pack(fill="x")
+field(grid, 0, "Match score needed (0.5-1.0)", "match_score", float, 0.5, 1.0, 0.01)
+field(grid, 1, "Any-sound mode: loudness (0-1)", "threshold", float, 0, 1, 0.01)
+field(grid, 2, "Any-sound mode: max seconds", "max_sound_sec", float, 0.5, 30, 0.5)
+
+list_editor(right, "Apps whose audio counts (Remote Desktop)", "rdp_processes",
+            "Process names, e.g. mstsc.exe. Empty = all system audio.").pack(fill="both", expand=True)
+
+notif = ttk.LabelFrame(right, text="Windows notifications", padding=6)
+notif.pack(fill="both", expand=True, pady=8)
+check(notif, "Buzz for notifications", "toasts")
+check(notif, "...from every app (off = only the apps below)", "toast_all")
+list_editor(notif, "Apps", "toast_apps", "Part of the app name, e.g. telegram.").pack(fill="both", expand=True)
+
+misc = ttk.Frame(right)
+misc.pack(fill="x")
+field(misc, 0, "Min seconds between buzzes", "debounce_sec", float, 0, 60, 0.5)
+
+bottom = ttk.Frame(root, padding=8)
+bottom.grid(row=1, column=0, columnspan=2, sticky="nsew")
+root.rowconfigure(1, weight=1)
+status = tk.StringVar(value="Stopped")
+toggle = ttk.Button(bottom, text="Start")
+toggle.pack(anchor="w")
+ttk.Label(bottom, textvariable=status).pack(anchor="w")
+log = tk.Text(bottom, height=8, state="disabled")
+log.pack(fill="both", expand=True)
+
+
+def set_running(on):
+    for b in band_buttons:
+        b.state(["disabled"] if on else ["!disabled"])  # the band takes one connection at a time
+    toggle.config(text="Stop" if on else "Start")
+    status.set("Running" if on else "Stopped")
+
+
+def on_toggle():
+    if engine.running:
+        toggle.state(["disabled"])
+        status.set("Stopping...")
+
+        def stop():
+            engine.stop()
+            root.after(0, lambda: (toggle.state(["!disabled"]), set_running(False)))
+        threading.Thread(target=stop, daemon=True).start()
+    else:
+        engine.start()
+        set_running(True)
+
+
+toggle.config(command=on_toggle)
+
+
+def pump():
+    while not logq.empty():
+        log.config(state="normal")
+        log.insert("end", logq.get() + "\n")
+        log.see("end")
+        log.config(state="disabled")
+    root.after(100, pump)
+
+
+pump()
+root.mainloop()

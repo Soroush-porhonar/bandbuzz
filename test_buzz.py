@@ -1,0 +1,64 @@
+import tempfile
+import wave
+from pathlib import Path
+
+import numpy as np
+
+import buzz
+from buzz import Blip, Debounce, Matcher, to_sr
+
+
+def run(blip, peaks, step=0.1):
+    return [blip.feed(p, i * step) for i, p in enumerate(peaks)]
+
+
+# short blip: fires once, after it ends
+assert run(Blip(0.05, 3.0), [0, .5, .5, 0, 0, 0, 0]).count(True) == 1
+# long sound (5 s) is ignored
+assert True not in run(Blip(0.05, 3.0), [.5] * 50 + [0] * 5)
+# quiet never fires
+assert True not in run(Blip(0.05, 3.0), [0.01] * 20)
+# debounce: second call within window is refused, later one allowed
+d = Debounce(3)
+assert d.allow(100) and not d.allow(101) and d.allow(104)
+
+# --- sound matching with synthetic "dings" ---
+rng = np.random.default_rng(0)
+
+
+def ding(freqs, sec=0.6, rate=22050):
+    t = np.arange(int(sec * rate)) / rate
+    return sum(np.sin(2 * np.pi * f * t) * np.exp(-3 * t) for f in freqs) / len(freqs)
+
+
+def write_wav(path, x, rate=22050):  # 8-bit mono like the real files
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1), w.setsampwidth(1), w.setframerate(rate)
+        w.writeframes((np.clip(x, -1, 1) * 120 + 128).astype(np.uint8).tobytes())
+
+
+tmp = Path(tempfile.mkdtemp())
+buzz.SOUNDS = tmp
+write_wav(tmp / "a.wav", ding([660, 990, 1320]))
+m = Matcher()
+m.reload()
+assert list(m.t) == ["a.wav"]
+
+
+def hear(x, rate=48000, gain=0.3, noise=0.01, lead=0.7, tail=0.4):
+    """What the loopback would hear: the sound resampled, quieter, noisy, with silence around it."""
+    x = to_sr(x, 22050)  # to 16 kHz first, then fake the 48 kHz capture chain by going back up
+    y = np.interp(np.linspace(0, len(x) - 1, int(len(x) * rate / 16000)), np.arange(len(x)), x) * gain
+    y = np.concatenate([np.zeros(int(lead * rate)), y, np.zeros(int(tail * rate))])
+    return to_sr(y + rng.normal(0, noise, len(y)), rate)
+
+
+same = m.best(hear(ding([660, 990, 1320])))
+assert same[0] > 0.9 and same[1] == "a.wav", same
+quiet = m.best(hear(ding([660, 990, 1320]), gain=0.05, noise=0.002))
+assert quiet[0] > 0.9, quiet  # volume must not matter
+other = m.best(hear(ding([300, 450, 2400])))
+assert other[0] < 0.9, other
+noise_only = m.best(rng.normal(0, 0.05, 16000 * 2))
+assert noise_only[0] < 0.5, noise_only
+print("ok", round(same[0], 2), round(quiet[0], 2), round(other[0], 2), round(noise_only[0], 2))

@@ -1,0 +1,439 @@
+"""BandBuzz: buzz a Mi Band 3 when the laptop plays a known sound or shows a Windows toast.
+
+python buzz.py scan | test [--pair] | meter | match | toasts | run      (GUI: python gui.py)
+"""
+import asyncio
+import collections
+import json
+import secrets
+import sys
+import threading
+import time
+import wave
+from pathlib import Path
+
+HERE = Path(__file__).parent
+CONFIG = HERE / "config.json"
+SOUNDS = HERE / "sounds"
+LOG = print  # the GUI swaps this for its own log function
+
+DEFAULTS = {
+    "band_mac": "",                # empty = first device named like "Mi Band"
+    "auth_key": "",                # 16 random bytes (hex), made on first run; the band learns it on `Pair`
+    "rdp_processes": ["mstsc.exe", "msrdc.exe"],  # whose audio counts; empty = all system audio
+    "match_sounds": True,          # True: only buzz for files in sounds/; False: any short RDP sound
+    "match_score": 0.90,           # 0..1 similarity needed to count as the same sound
+    "threshold": 0.05,             # peak level (0..1) that counts as a sound when not matching
+    "max_sound_sec": 3.0,          # when not matching, longer sounds (video, calls) are ignored
+    "toasts": True,                # watch Windows notifications
+    "toast_all": True,             # True: every toast buzzes; False: only apps in toast_apps
+    "toast_apps": [],              # lowercase substrings of app names
+    "debounce_sec": 3.0,           # at most one buzz per this many seconds
+}
+
+ALERT_CHAR = "00002a06-0000-1000-8000-00805f9b34fb"  # Immediate Alert level
+AUTH_CHAR = "00000009-0000-3512-2118-0009af100700"   # FEE1 service auth
+
+
+def load_config():
+    cfg = dict(DEFAULTS)
+    if CONFIG.exists():
+        cfg.update(json.loads(CONFIG.read_text()))
+    if not cfg["auth_key"]:
+        cfg["auth_key"] = secrets.token_hex(16)
+        save_config(cfg)
+    return cfg
+
+
+def save_config(cfg):
+    CONFIG.write_text(json.dumps(cfg, indent=2))
+
+
+# ---- pure logic (tested in test_buzz.py) -------------------------------------
+class Blip:
+    """True once when a sound of at most max_sec ends (quiet for `quiet` s)."""
+
+    def __init__(self, threshold, max_sec, quiet=0.3):
+        self.th, self.max, self.quiet = threshold, max_sec, quiet
+        self.start = self.last = None
+
+    def feed(self, peak, now):
+        if peak >= self.th:
+            if self.start is None:
+                self.start = now
+            self.last = now
+        elif self.start is not None and now - self.last >= self.quiet:
+            dur, self.start = self.last - self.start, None
+            return dur <= self.max
+        return False
+
+
+class Debounce:
+    def __init__(self, sec):
+        self.sec, self.t = sec, -1e9
+
+    def allow(self, now):
+        if now - self.t < self.sec:
+            return False
+        self.t = now
+        return True
+
+
+# ---- sound matching ---------------------------------------------------------
+SR, FR, HOP, BANDS = 16000, 512, 256, 32  # work at 16 kHz mono, 32-ms frames, 32 bands
+
+
+def to_sr(x, rate):
+    import numpy as np
+    if rate == SR:
+        return x
+    if rate % SR == 0:
+        k = rate // SR
+        return x[:len(x) // k * k].reshape(-1, k).mean(1)
+    return np.interp(np.linspace(0, len(x) - 1, int(len(x) * SR / rate)), np.arange(len(x)), x)
+
+
+def spec(x):
+    """Mono 16 kHz samples -> (frames, BANDS) magnitudes."""
+    import numpy as np
+    n = (len(x) - FR) // HOP + 1
+    if n < 1:
+        return np.zeros((0, BANDS))
+    idx = np.arange(FR)[None] + HOP * np.arange(n)[:, None]
+    s = np.abs(np.fft.rfft(x[idx] * np.hanning(FR), axis=1))[:, :256]
+    return s.reshape(n, BANDS, 8).mean(2)
+
+
+def unit(w):
+    """Spectrogram window -> unit vector that ignores volume (log, minus mean)."""
+    import numpy as np
+    l = np.log(w + 0.01 * w.max() + 1e-9)
+    l = (l - l.mean()).ravel()
+    return l / (np.linalg.norm(l) + 1e-9)
+
+
+def read_wav(path):
+    """WAV file -> (mono float samples, rate). 8/16/32-bit PCM only."""
+    import numpy as np
+    with wave.open(str(path)) as w:
+        raw, ch, rate, width = w.readframes(w.getnframes()), w.getnchannels(), w.getframerate(), w.getsampwidth()
+    if width == 1:
+        x = (np.frombuffer(raw, np.uint8).astype(np.float32) - 128) / 128
+    elif width in (2, 4):
+        x = np.frombuffer(raw, {2: np.int16, 4: np.int32}[width]).astype(np.float32) / 2 ** (8 * width - 1)
+    else:
+        raise ValueError(f"{path.name}: {8 * width}-bit WAV not supported")
+    return x.reshape(-1, ch).mean(1), rate
+
+
+class Matcher:
+    """Scores recent audio against every .wav in SOUNDS (1.0 = identical shape)."""
+
+    def __init__(self):
+        self.t, self.sig = {}, None
+
+    def reload(self):
+        files = sorted(SOUNDS.glob("*.wav"))
+        sig = [(f.name, f.stat().st_mtime) for f in files]
+        if sig == self.sig:
+            return
+        self.sig, self.t = sig, {}
+        for f in files:
+            try:
+                x, rate = read_wav(f)
+                x = to_sr(x, rate)
+                loud = (abs(x) > 0.02 * abs(x).max()).nonzero()[0]  # trim silence at both ends
+                S = spec(x[loud[0]:loud[-1] + 1])
+                if len(S) < 4:
+                    raise ValueError("too short")
+                self.t[f.name] = (S.shape[0], unit(S))
+            except Exception as e:
+                LOG(f"skipping sound {f.name}: {e}")
+
+    def seconds(self):
+        return max((n for n, _ in self.t.values()), default=0) * HOP / SR + 1.0
+
+    def best(self, x):
+        """x: recent 16 kHz mono audio -> (best score, sound name)."""
+        S, out = spec(x), (0.0, "")
+        for name, (n, u) in self.t.items():
+            for k in range(len(S) - n + 1):
+                out = max(out, (float(u @ unit(S[k:k + n])), name))
+        return out
+
+
+class Loopback:
+    """Records what the default speakers play (WASAPI loopback) into a rolling buffer."""
+
+    def __init__(self, keep_sec=6):
+        self.keep, self.chunks, self.n, self.lock = keep_sec, collections.deque(), 0, threading.Lock()
+
+    def start(self):
+        import numpy as np
+        import pyaudiowpatch as pa
+        self.pa = pa.PyAudio()
+        d = self.pa.get_default_wasapi_loopback()  # shortcut: follows the default device at start only
+        self.rate, ch = int(d["defaultSampleRate"]), d["maxInputChannels"]
+
+        def cb(data, frames, t, status):
+            x = np.frombuffer(data, np.int16).reshape(-1, ch).mean(1) / 32768
+            with self.lock:
+                self.chunks.append(x)
+                self.n += len(x)
+                while self.n - len(self.chunks[0]) > self.keep * self.rate:
+                    self.n -= len(self.chunks.popleft())
+            return None, pa.paContinue
+
+        self.stream = self.pa.open(format=pa.paInt16, channels=ch, rate=self.rate, input=True,
+                                   frames_per_buffer=1024, input_device_index=d["index"], stream_callback=cb)
+
+    def recent(self, sec):
+        import numpy as np
+        with self.lock:
+            x = np.concatenate(list(self.chunks)) if self.chunks else np.zeros(0)
+        return to_sr(x[-int(sec * self.rate):], self.rate)
+
+    def stop(self):
+        self.stream.close()
+        self.pa.terminate()
+
+
+# ---- audio worker (own thread: pycaw's COM must not share a thread with bleak) ----
+def rdp_peak(cfg):
+    """Loudest peak (0..1) among the audio sessions of cfg['rdp_processes']; empty = all sessions."""
+    from pycaw.pycaw import AudioUtilities, IAudioMeterInformation
+    names, peak = {p.lower() for p in cfg["rdp_processes"]}, 0.0
+    for s in AudioUtilities.GetAllSessions():
+        if not names or (s.Process and s.Process.name().lower() in names):
+            peak = max(peak, s._ctl.QueryInterface(IAudioMeterInformation).GetPeakValue())
+    return peak
+
+
+def audio_worker(cfg, emit, stop, verbose=False):
+    blip, matcher, loop_rec = Blip(0, 0), Matcher(), None
+    last_active = last_eval = holdoff = 0.0
+    try:
+        while not stop.is_set():
+            now = time.monotonic()
+            peak = rdp_peak(cfg)
+            if verbose and not cfg["match_sounds"]:
+                LOG(f"peak {peak:.3f} " + "#" * int(peak * 60))
+            if peak > 0.005:
+                last_active = now
+            if cfg["match_sounds"]:
+                matcher.reload()
+            if cfg["match_sounds"] and matcher.t:
+                if loop_rec is None:
+                    loop_rec = Loopback()
+                    loop_rec.start()
+                # only listen while the RDP client was audible recently, and not right after a hit
+                if now - last_eval >= 0.25 and now - last_active < matcher.seconds() and now > holdoff:
+                    last_eval = now
+                    score, name = matcher.best(loop_rec.recent(matcher.seconds()))
+                    if verbose and score > 0.5:
+                        LOG(f"score {score:.2f} {name}")
+                    if score >= cfg["match_score"]:
+                        emit(f"sound {name} ({score:.2f})")
+                        holdoff = now + matcher.seconds()
+            else:
+                blip.th, blip.max = cfg["threshold"], cfg["max_sound_sec"]
+                if blip.feed(peak, now):
+                    emit("rdp sound")
+            time.sleep(0.05)
+    except Exception as e:
+        LOG(f"audio watcher stopped: {e!r}")
+    finally:
+        if loop_rec:
+            loop_rec.stop()
+
+
+# ---- band -------------------------------------------------------------------
+async def find_band(cfg):
+    from bleak import BleakScanner
+    if cfg["band_mac"]:
+        return cfg["band_mac"]
+
+    def is_band(d, ad):
+        n = (d.name or "").lower()
+        return "mi" in n and "band" in n
+
+    d = await BleakScanner.find_device_by_filter(is_band, timeout=15)
+    if not d:
+        raise RuntimeError("Mi Band not found. Is it nearby, charged and unpaired from the phone?")
+    return d
+
+
+async def authenticate(client, key, pair):
+    from Crypto.Cipher import AES
+    q = asyncio.Queue()
+    await client.start_notify(AUTH_CHAR, lambda _, data: q.put_nowait(bytes(data)))
+
+    async def step(cmd, timeout=30):
+        await client.write_gatt_char(AUTH_CHAR, cmd, response=False)
+        r = await asyncio.wait_for(q.get(), timeout)
+        if r[:1] != b"\x10" or r[2:3] != b"\x01":
+            raise RuntimeError(f"auth failed: {r.hex()}")
+        return r
+
+    if pair:
+        LOG("Tap the band when it asks...")
+        await step(b"\x01\x00" + key)
+    r = await step(b"\x02\x00")  # request random number
+    await step(b"\x03\x00" + AES.new(key, AES.MODE_ECB).encrypt(r[3:19]))
+    await client.stop_notify(AUTH_CHAR)
+
+
+class Band:
+    """Keeps one BLE connection open; buzz() waits for it."""
+
+    def __init__(self, cfg, pair=False):
+        self.cfg, self.pair = cfg, pair
+        self.ready, self.client = asyncio.Event(), None
+
+    async def keep(self):
+        from bleak import BleakClient
+        while True:
+            lost = asyncio.Event()
+            try:
+                target = await find_band(self.cfg)
+                async with BleakClient(target, disconnected_callback=lambda _: lost.set()) as c:
+                    await authenticate(c, bytes.fromhex(self.cfg["auth_key"]), self.pair)
+                    self.pair, self.client = False, c
+                    self.ready.set()
+                    LOG("band connected")
+                    await lost.wait()
+            except Exception as e:
+                LOG(f"band connection error: {e!r}")
+            self.ready.clear()
+            LOG("band disconnected, retrying")
+            await asyncio.sleep(2)
+
+    async def buzz(self):
+        try:
+            await asyncio.wait_for(self.ready.wait(), 30)  # cold connect can take 10+ s
+            await self.client.write_gatt_char(ALERT_CHAR, b"\x02", response=False)
+        except Exception as e:
+            LOG(f"buzz failed: {e!r}")
+
+
+async def test_once(cfg, pair=False):
+    band = Band(cfg, pair)
+    task = asyncio.create_task(band.keep())
+    await band.buzz()
+    LOG("buzz sent - did the band vibrate?")
+    await asyncio.sleep(2)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+async def scan_band():
+    from bleak import BleakScanner
+    found = await BleakScanner.discover(timeout=10, return_adv=True)
+    return sorted(((d.address, d.name or "?", ad.rssi) for d, ad in found.values()), key=lambda r: -r[2])
+
+
+# ---- engine -----------------------------------------------------------------
+class Engine:
+    """Band + toast listener on an asyncio thread, sound watcher on its own thread."""
+
+    def __init__(self, cfg):
+        self.cfg, self.thread, self.loop, self.task = cfg, None, None, None
+
+    @property
+    def running(self):
+        return bool(self.thread and self.thread.is_alive())
+
+    def _run(self):
+        try:
+            asyncio.run(self._main())
+        except asyncio.CancelledError:  # stop() cancels the main task on purpose
+            pass
+
+    def start(self):
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        if self.running:
+            self.loop.call_soon_threadsafe(self.task.cancel)
+            self.thread.join(10)
+
+    async def _toasts(self, q):
+        from winrt.windows.ui.notifications import NotificationKinds
+        from winrt.windows.ui.notifications.management import (
+            UserNotificationListener, UserNotificationListenerAccessStatus)
+        try:
+            listener = UserNotificationListener.current
+            if await listener.request_access_async() != UserNotificationListenerAccessStatus.ALLOWED:
+                raise RuntimeError("Windows denied notification access")
+
+            async def current():
+                return {n.id: n.app_info.display_info.display_name
+                        for n in await listener.get_notifications_async(NotificationKinds.TOAST)}
+
+            seen = set(await current())
+            while True:
+                for i, name in (await current()).items():
+                    if i not in seen:
+                        seen.add(i)
+                        c = self.cfg
+                        LOG(f"toast from {name}")
+                        if c["toasts"] and (c["toast_all"] or any(a.lower() in name.lower() for a in c["toast_apps"])):
+                            q.put_nowait(f"toast {name}")
+                await asyncio.sleep(1)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            LOG(f"toast watcher stopped: {e!r}")  # shortcut: no Plan B (wpndatabase.db) yet
+
+    async def _main(self):
+        self.loop, self.task = asyncio.get_running_loop(), asyncio.current_task()
+        q, stop, loop = asyncio.Queue(), threading.Event(), asyncio.get_running_loop()
+        band = Band(self.cfg)
+        jobs = [asyncio.create_task(band.keep()), asyncio.create_task(self._toasts(q))]
+        threading.Thread(target=audio_worker, daemon=True, args=(
+            self.cfg, lambda why: loop.call_soon_threadsafe(q.put_nowait, why), stop, True)).start()
+        LOG("running")
+        deb = Debounce(0)
+        try:
+            while True:
+                why = await q.get()
+                deb.sec = self.cfg["debounce_sec"]
+                if deb.allow(time.monotonic()):
+                    LOG(f"buzz: {why}")
+                    await band.buzz()
+        finally:
+            stop.set()
+            for j in jobs:
+                j.cancel()
+            await asyncio.gather(*jobs, return_exceptions=True)
+            LOG("stopped")
+
+
+def main(cmd, flags):
+    cfg = load_config()
+    if cmd == "scan":
+        for r in asyncio.run(scan_band()):
+            print(*r)
+    elif cmd == "test":
+        asyncio.run(test_once(cfg, "--pair" in flags))
+    elif cmd in ("meter", "match"):
+        cfg["match_sounds"] = cmd == "match"
+        audio_worker(cfg, lambda why: print("HIT", why), threading.Event(), True)
+    elif cmd == "toasts":
+        e = Engine(cfg)
+        q = asyncio.Queue()
+        asyncio.run(e._toasts(q))
+    elif cmd == "run":
+        e = Engine(cfg)
+        e.start()
+        e.thread.join()
+    else:
+        print(__doc__)
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1] if len(sys.argv) > 1 else "", sys.argv[2:])
+    except KeyboardInterrupt:
+        pass

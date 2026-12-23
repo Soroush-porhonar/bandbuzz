@@ -1,6 +1,6 @@
 """BandBuzz: buzz a Mi Band 3 when the laptop plays a known sound or shows a Windows toast.
 
-python buzz.py scan | test [--pair] | meter | match | toasts | run      (GUI: python gui.py)
+python buzz.py scan | test [--pair] | apply [en_US] | meter | match | toasts | run      (GUI: python gui.py)
 """
 import asyncio
 import collections
@@ -30,12 +30,26 @@ DEFAULTS = {
     "toast_all": True,             # True: every toast buzzes; False: only apps in toast_apps
     "toast_apps": [],              # lowercase substrings of app names
     "debounce_sec": 3.0,           # at most one buzz per this many seconds
+    # settings stored on the band itself (the GUI's "Band settings" panel writes them with Apply)
+    "band_lang": "en_US",
+    "band_menu": ["notifications", "weather", "activity", "more", "status", "heart_rate"],  # in this order
+    "band_24h": True,
+    "band_date": False,            # show the date under the time
+    "band_lift": True,             # screen on when the wrist is raised
+    "band_rotate": False,          # twist the wrist to switch screens
+    "band_goal": False,            # vibrate when the step goal is reached
+    "band_disconnect": False,      # vibrate when the link to the laptop drops
+    "band_wear": "left",
 }
 
 ALERT_CHAR = "00002a06-0000-1000-8000-00805f9b34fb"  # Immediate Alert level
 NEW_ALERT_CHAR = "00002a46-0000-1000-8000-00805f9b34fb"  # standard New Alert
 CHUNK_CHAR = "00000020-0000-3512-2118-0009af100700"  # Huami chunked transfer (text notifications)
 AUTH_CHAR = "00000009-0000-3512-2118-0009af100700"   # FEE1 service auth
+CONFIG_CHAR = "00000003-0000-3512-2118-0009af100700"  # band settings
+TIME_CHAR = "00002a2b-0000-1000-8000-00805f9b34fb"    # current time
+MENU_IDS = {"notifications": 1, "weather": 2, "activity": 3, "more": 4, "status": 5, "heart_rate": 6, "timer": 7, "nfc": 8}
+LANGUAGES = {"English": "en_US", "Chinese (simplified)": "zh_CN", "Spanish": "es_ES", "Russian": "ru_RU"}
 
 
 def load_config():
@@ -119,6 +133,41 @@ def band_text(title, body):
     if rtl:
         return shape(title[:10], None), shape(body[:70])
     return title, body[:200]
+
+
+def menu_cmd(enabled):
+    """Which items the band's menu shows, in order (copied from Gadgetbridge's Mi Band 3 code; the clock is always on)."""
+    cmd, mask, i = bytearray(12), 1, 1
+    for name in [n for n in enabled if n in MENU_IDS] + [n for n in MENU_IDS if n not in enabled]:
+        if name in enabled:
+            mask |= 1 << MENU_IDS[name]
+        cmd[3 + MENU_IDS[name]] = i
+        i += 1
+    cmd[0], cmd[1], cmd[2] = 0x0A, mask & 0xFF, mask >> 8
+    return bytes(cmd)
+
+
+def settings_cmds(cfg):
+    """Every setting the panel controls as raw writes to CONFIG_CHAR."""
+    b = lambda on: b"\x01" if on else b"\x00"
+    return [
+        b"\x06\x17\x00" + cfg["band_lang"].encode("ascii")[:5].ljust(5, b"\0"),
+        menu_cmd(cfg["band_menu"]),
+        b"\x06\x02\x00" + b(cfg["band_24h"]),
+        b"\x06\x0a\x00" + (b"\x03" if cfg["band_date"] else b"\x00"),
+        b"\x06\x05\x00" + b(cfg["band_lift"]) + b"\0\0\0\0" if cfg["band_lift"] else b"\x06\x05\x00\x00",
+        b"\x06\x0d\x00" + b(cfg["band_rotate"]),
+        b"\x06\x06\x00" + b(cfg["band_goal"]),
+        b"\x06\x0c\x00" + b(cfg["band_disconnect"]) + b"\0\0\0\0",
+        b"\x20\x00\x00" + (b"\x82" if cfg["band_wear"] == "right" else b"\x02"),
+    ]
+
+
+def time_bytes(t=None):
+    t = time.localtime(t)
+    tz = (t.tm_gmtoff // 900) & 0xFF  # quarter hours, DST included
+    return bytes([t.tm_year & 0xFF, t.tm_year >> 8, t.tm_mon, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec,
+                  t.tm_wday + 1, 0, 0, tz])
 
 
 class Debounce:
@@ -395,6 +444,31 @@ async def test_once(cfg, pair=False):
     await asyncio.gather(task, return_exceptions=True)
 
 
+async def apply_settings(cfg, cmds=None, sync_time=True):
+    """Connect once, write the band settings (and the clock), log what the band answers."""
+    cmds = settings_cmds(cfg) if cmds is None else cmds
+    band = Band(cfg)
+    task = asyncio.create_task(band.keep())
+    try:
+        await asyncio.wait_for(band.ready.wait(), 60)
+        c = band.client
+        await c.start_notify(CONFIG_CHAR, lambda _, d: LOG(f"band says {bytes(d).hex()}"))
+        char = c.services.get_characteristic(CONFIG_CHAR)
+        for cmd in cmds:
+            await c.write_gatt_char(char, cmd, response="write-without-response" not in char.properties)
+            LOG(f"sent {cmd.hex()}")
+            await asyncio.sleep(0.4)
+        if sync_time:
+            await c.write_gatt_char(TIME_CHAR, time_bytes(), response=True)
+            LOG("clock synced")
+        LOG("band settings applied")
+    except Exception as e:
+        LOG(f"apply failed: {e!r}")
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 async def text_test(cfg, via="alert"):
     """Send an English and a Persian message (notify() shapes the Persian); the user reports what shows."""
     band = Band(cfg)
@@ -516,6 +590,9 @@ def main(cmd, flags):
             print(*r)
     elif cmd == "test":
         asyncio.run(test_once(cfg, "--pair" in flags))
+    elif cmd == "apply":  # write the settings in config.json; `apply en_US` only sets the language
+        c = {**cfg, "band_lang": flags[0]} if flags else cfg
+        asyncio.run(apply_settings(cfg, settings_cmds(c)[:1] if flags else None, not flags))
     elif cmd == "texttest":
         asyncio.run(text_test(cfg, "chunk" if "--chunk" in flags else "alert"))
     elif cmd in ("meter", "match"):

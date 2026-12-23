@@ -9,6 +9,7 @@ I built it for working over Remote Desktop: the chat app on the remote machine p
 - **Windows notifications:** buzz for every notification, or only for apps you name.
 - **Message text on the band:** Windows notifications show their app and text on the band's screen (turn it off to only vibrate). Sound hits show the sound's name.
 - **Persian / Arabic text:** the band's own font has no Arabic script, so `fontpatch.py` builds a patched font file with the letters added (see below). BandBuzz joins the letters and wraps lines in the right order.
+- **Band settings from the window:** **Band settings...** sets the things only an app can set: language (English by default), which items the band's menu shows, 12/24 h clock, date, raise-wrist, wrist-twist, goal and "lost the laptop" vibrations, worn on left/right, and clock sync. Press **Apply to band**.
 - **Window to change everything:** add and remove sounds and apps, tune the settings, start and stop. No file editing.
 
 ## Setup
@@ -25,7 +26,9 @@ python gui.py
 3. Click **Test buzz**.
 4. Add your sounds with **Add...**, then press **Start**.
 
-Command line, if you prefer: `python buzz.py scan | test [--pair] | meter | match | toasts | run`.
+Settings save by themselves into `config.json`. Stop the watcher before using Band settings (the band takes one connection).
+
+Command line, if you prefer: `python buzz.py scan | test [--pair] | apply [en_US] | meter | match | toasts | run`. `apply en_US` only sets the language; plain `apply` writes all band settings.
 `match` prints a live similarity score for the sounds you added, which helps pick the score needed.
 
 ## Notes and limits

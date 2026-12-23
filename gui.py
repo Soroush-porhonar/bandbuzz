@@ -157,16 +157,17 @@ band = ttk.LabelFrame(left, text="Mi Band", padding=6)
 band.pack(fill="x")
 mac = tk.StringVar(value=cfg["band_mac"])
 mac.trace_add("write", lambda *_: (cfg.update(band_mac=mac.get().strip()), save()))
-ttk.Entry(band, textvariable=mac, width=20).grid(row=0, column=0, columnspan=3, sticky="ew")
+ttk.Entry(band, textvariable=mac, width=20).grid(row=0, column=0, columnspan=4, sticky="ew")
 band_buttons = [
     ttk.Button(band, text="Find band...", command=lambda: bg(find_dialog)),
     ttk.Button(band, text="Pair (tap band)", command=lambda: bg(buzz.test_once, cfg, True)),
     ttk.Button(band, text="Test buzz", command=lambda: bg(buzz.test_once, cfg, False)),
+    ttk.Button(band, text="Band settings...", command=lambda: open_settings()),
 ]
 for i, b in enumerate(band_buttons):
     b.grid(row=1, column=i, pady=(4, 0), sticky="ew")
 ttk.Label(band, text="Pair once per band, then Test buzz. Empty address = auto-find.",
-          foreground="gray").grid(row=2, column=0, columnspan=3, sticky="w")
+          foreground="gray").grid(row=2, column=0, columnspan=4, sticky="w")
 
 
 async def find_dialog():
@@ -183,6 +184,56 @@ def pick_device(rows):
     for a, n, rssi in rows:
         lb.insert("end", f"{a}  {n}  ({rssi} dBm)")
     lb.bind("<Double-Button-1>", lambda _: (mac.set(lb.get(lb.curselection()[0]).split()[0]), win.destroy()))
+
+
+def apply(cmds):
+    if engine.running:
+        buzz.LOG("Press Stop first - the band takes one connection at a time")
+    else:
+        bg(buzz.apply_settings, cfg, cmds)
+
+
+# ---- settings stored on the band itself --------------------------------------
+def open_settings():
+    win = tk.Toplevel(root)
+    win.title("Band settings")
+    settings = ttk.Frame(win, padding=8)
+    settings.pack()
+    lang = tk.StringVar(value=next((n for n, c in buzz.LANGUAGES.items() if c == cfg["band_lang"]), "English"))
+    lang.trace_add("write", lambda *_: (cfg.update(band_lang=buzz.LANGUAGES[lang.get()]), save()))
+    ttk.Label(settings, text="Language").pack(anchor="w")
+    ttk.Combobox(settings, textvariable=lang, values=list(buzz.LANGUAGES), state="readonly").pack(anchor="w")
+    ttk.Label(settings, text="Menu items on the band (clock is always there)").pack(anchor="w", pady=(6, 0))
+    menu = ttk.Frame(settings)
+    menu.pack(fill="x")
+    for n, name in enumerate(buzz.MENU_IDS):
+        v = tk.BooleanVar(value=name in cfg["band_menu"])
+
+        def toggled(*_, name=name, v=v):  # keep the fixed order of MENU_IDS
+            cfg["band_menu"] = [m for m in buzz.MENU_IDS if (v.get() if m == name else m in cfg["band_menu"])]
+            save()
+
+        v.trace_add("write", toggled)
+        ttk.Checkbutton(menu, text=name.replace("_", " "), variable=v).grid(row=n // 4, column=n % 4, sticky="w")
+    ttk.Label(settings, text="Behaviour").pack(anchor="w", pady=(6, 0))
+    check(settings, "24-hour clock", "band_24h")
+    check(settings, "Show the date", "band_date")
+    check(settings, "Screen on when I raise my wrist", "band_lift")
+    check(settings, "Twist wrist to switch screens", "band_rotate")
+    check(settings, "Vibrate when the step goal is reached", "band_goal")
+    check(settings, "Vibrate when the band loses the laptop", "band_disconnect")
+    wear = tk.StringVar(value=cfg["band_wear"])
+    wear.trace_add("write", lambda *_: (cfg.update(band_wear=wear.get()), save()))
+    row = ttk.Frame(settings)
+    row.pack(anchor="w")
+    ttk.Label(row, text="Worn on").pack(side="left")
+    for w in ("left", "right"):
+        ttk.Radiobutton(row, text=w, variable=wear, value=w).pack(side="left")
+    row = ttk.Frame(settings)
+    row.pack(anchor="w", pady=(4, 0))
+    ttk.Button(row, text="Apply to band", command=lambda: apply(None)).pack(side="left", padx=(0, 4))
+    ttk.Button(row, text="Sync time only", command=lambda: apply([])).pack(side="left")
+    ttk.Label(settings, text="Stop the watcher first: the band takes one connection.", foreground="gray").pack(anchor="w")
 
 
 sound_editor(left).pack(fill="both", expand=True, pady=8)

@@ -78,3 +78,16 @@ t, b = band_text("سلام", "این یک پیام آزمایشی است")
 assert "\n" in b and t != "سلام"                      # Persian gets shaped and wrapped
 assert band_text("Hi", "x" * 500) == ("Hi", "x" * 200)  # English is only cut
 print("band_text ok")
+
+# --- band settings ---
+from buzz import menu_cmd, settings_cmds, time_bytes, DEFAULTS
+assert menu_cmd(DEFAULTS["band_menu"]).hex() == "0a7f00000102030405060708"
+assert menu_cmd(["heart_rate", "notifications"])[3 + 6] == 1 and menu_cmd(["heart_rate", "notifications"])[3 + 1] == 2  # shown in the order given
+assert menu_cmd([])[1:3] == b"\x01\x00"                     # clock only
+cmds = settings_cmds(DEFAULTS)
+assert cmds[0] == b"\x06\x17\x00en_US" and cmds[2] == b"\x06\x02\x00\x01" and cmds[4] == b"\x06\x05\x00\x01\0\0\0\0", cmds
+assert settings_cmds({**DEFAULTS, "band_lift": False, "band_wear": "right"})[4] == b"\x06\x05\x00\x00"
+assert settings_cmds({**DEFAULTS, "band_wear": "right"})[-1] == b"\x20\x00\x00\x82"
+tb = time_bytes(1767225600)  # 2026-01-01 00:00 UTC; local time zone may shift the day
+assert len(tb) == 11 and tb[0] | tb[1] << 8 in (2025, 2026) and 1 <= tb[7] <= 7
+print("settings ok")

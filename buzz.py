@@ -6,6 +6,7 @@ import asyncio
 import collections
 import json
 import secrets
+import subprocess
 import sys
 import threading
 import time
@@ -30,6 +31,11 @@ DEFAULTS = {
     "toast_all": True,             # True: every toast buzzes; False: only apps in toast_apps
     "toast_apps": [],              # lowercase substrings of app names
     "debounce_sec": 3.0,           # at most one buzz per this many seconds
+    "toast_words": [],             # non-empty: a notification only buzzes if its text has one of these words
+    "quiet": False,                # quiet hours: nothing buzzes between quiet_from and quiet_to (HH:MM)
+    "quiet_from": "22:00",
+    "quiet_to": "08:00",
+    "watch_exit": [],              # program names (e.g. blender.exe): buzz when one of them closes
     # settings stored on the band itself (the GUI's "Band settings" panel writes them with Apply)
     "band_lang": "en_US",
     "band_menu": ["notifications", "weather", "activity", "more", "status", "heart_rate"],  # in this order
@@ -168,6 +174,32 @@ def time_bytes(t=None):
     tz = (t.tm_gmtoff // 900) & 0xFF  # quarter hours, DST included
     return bytes([t.tm_year & 0xFF, t.tm_year >> 8, t.tm_mon, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec,
                   t.tm_wday + 1, 0, 0, tz])
+
+
+def minutes(hhmm):
+    h, m = hhmm.split(":")
+    if not (0 <= int(h) < 24 and 0 <= int(m) < 60):
+        raise ValueError(hhmm)
+    return int(h) * 60 + int(m)
+
+
+def in_quiet(cfg, now):
+    """now: time.struct_time. True inside the quiet window (it may cross midnight)."""
+    if not cfg["quiet"]:
+        return False
+    a, b, t = minutes(cfg["quiet_from"]), minutes(cfg["quiet_to"]), now.tm_hour * 60 + now.tm_min
+    return a <= t < b if a <= b else t >= a or t < b
+
+
+def has_word(words, *texts):
+    """No words = everything passes."""
+    blob = " ".join(texts).lower()
+    return not words or any(w.lower() in blob for w in words)
+
+
+def exited(before, now, watch):
+    """Watched programs that were running in `before` and are gone in `now` (all lowercase sets)."""
+    return sorted(w for w in {x.lower() for x in watch} if w in before and w not in now)
 
 
 class Debounce:
@@ -545,19 +577,39 @@ class Engine:
                         seen.add(i)
                         c = self.cfg
                         LOG(f"toast from {name}")
-                        if c["toasts"] and (c["toast_all"] or any(a.lower() in name.lower() for a in c["toast_apps"])):
-                            q.put_nowait((name, toast_text(notes[i])))
+                        text = toast_text(notes[i])
+                        if (c["toasts"] and (c["toast_all"] or any(a.lower() in name.lower() for a in c["toast_apps"]))
+                                and has_word(c["toast_words"], name, text)):
+                            q.put_nowait((name, text))
                 await asyncio.sleep(1)
         except asyncio.CancelledError:
             raise
         except Exception as e:
             LOG(f"toast watcher stopped: {e!r}")  # shortcut: no Plan B (wpndatabase.db) yet
 
+    async def _programs(self, q):
+        """Buzz when a watched program closes (long render, download, build...)."""
+        def running():
+            out = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True,
+                                 creationflags=0x08000000).stdout  # no console window flash
+            return {line.split('","')[0].strip('"').lower() for line in out.splitlines() if line}
+
+        before = set()
+        while True:
+            try:
+                now = await asyncio.to_thread(running)
+                for w in exited(before, now, self.cfg["watch_exit"]):
+                    q.put_nowait(("Program finished", w))
+                before = now
+            except Exception as e:
+                LOG(f"program watcher error: {e!r}")
+            await asyncio.sleep(5)
+
     async def _main(self):
         self.loop, self.task = asyncio.get_running_loop(), asyncio.current_task()
         q, stop, loop = asyncio.Queue(), threading.Event(), asyncio.get_running_loop()
         band = Band(self.cfg)
-        jobs = [asyncio.create_task(band.keep()), asyncio.create_task(self._toasts(q))]
+        jobs = [asyncio.create_task(band.keep()), asyncio.create_task(self._toasts(q)), asyncio.create_task(self._programs(q))]
         threading.Thread(target=audio_worker, daemon=True, args=(
             self.cfg, lambda why: loop.call_soon_threadsafe(q.put_nowait, why), stop, True)).start()
         LOG("running")
@@ -565,6 +617,9 @@ class Engine:
         try:
             while True:
                 why = await q.get()
+                if in_quiet(self.cfg, time.localtime()):
+                    LOG(f"quiet hours, skipped: {why!r}")
+                    continue
                 deb.sec = self.cfg["debounce_sec"]
                 if deb.allow(time.monotonic()):
                     title, body = why if isinstance(why, tuple) else ("BandBuzz", why.replace("sound ", "", 1).split(" (")[0])

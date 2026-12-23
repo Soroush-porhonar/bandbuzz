@@ -91,3 +91,15 @@ assert settings_cmds({**DEFAULTS, "band_wear": "right"})[-1] == b"\x20\x00\x00\x
 tb = time_bytes(1767225600)  # 2026-01-01 00:00 UTC; local time zone may shift the day
 assert len(tb) == 11 and tb[0] | tb[1] << 8 in (2025, 2026) and 1 <= tb[7] <= 7
 print("settings ok")
+
+# --- quiet hours, keywords, program exit ---
+import time as _t
+from buzz import in_quiet, has_word, exited
+at = lambda h, m: _t.struct_time((2026, 1, 1, h, m, 0, 3, 1, 0))
+q = {**DEFAULTS, "quiet": True}                       # 22:00 -> 08:00 crosses midnight
+assert in_quiet(q, at(23, 0)) and in_quiet(q, at(3, 0)) and in_quiet(q, at(22, 0))
+assert not in_quiet(q, at(8, 0)) and not in_quiet(q, at(12, 0)) and not in_quiet(DEFAULTS, at(23, 0))
+assert in_quiet({**q, "quiet_from": "13:00", "quiet_to": "14:00"}, at(13, 30)) and not in_quiet({**q, "quiet_from": "13:00", "quiet_to": "14:00"}, at(14, 0))
+assert has_word([], "x") and has_word(["Urgent"], "Mail", "this is URGENT") and not has_word(["urgent"], "Mail", "hello")
+assert exited({"a.exe", "b.exe"}, {"b.exe"}, ["A.exe", "c.exe"]) == ["a.exe"] and exited(set(), set(), ["a.exe"]) == []
+print("rules ok")

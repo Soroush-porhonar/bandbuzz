@@ -17,7 +17,12 @@ buzz.LOG = logq.put
 
 root = tk.Tk()
 root.title("BandBuzz")
-root.minsize(760, 560)
+root.minsize(640, 600)
+root.option_add("*Font", "{Segoe UI} 10")
+style = ttk.Style()
+style.configure("TLabelframe.Label", font=("Segoe UI", 10, "bold"), foreground="#1f6feb")
+style.configure("Start.TButton", font=("Segoe UI", 12, "bold"), padding=(18, 8))
+style.configure("TNotebook.Tab", padding=(14, 6))
 
 
 def save():
@@ -40,7 +45,7 @@ class Editor(ttk.LabelFrame):
     def __init__(self, parent, title, items, add, remove, entry=True, extra=()):
         super().__init__(parent, text=title, padding=6)
         self.items, self.add_fn, self.remove_fn = items, add, remove
-        self.lb = tk.Listbox(self, height=5, exportselection=False)
+        self.lb = tk.Listbox(self, height=3, exportselection=False)
         self.lb.grid(row=0, column=0, columnspan=4, sticky="nsew")
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
@@ -147,14 +152,21 @@ def check(parent, label, key):
 
 
 # ---- layout ---------------------------------------------------------------
-left, right = ttk.Frame(root, padding=8), ttk.Frame(root, padding=8)
-left.grid(row=0, column=0, sticky="nsew")
-right.grid(row=0, column=1, sticky="nsew")
-root.columnconfigure((0, 1), weight=1)
-root.rowconfigure(0, weight=1)
+root.columnconfigure(0, weight=1)
+root.rowconfigure(1, weight=1)
+root.rowconfigure(2, weight=1)
+top = ttk.Frame(root, padding=(10, 10, 10, 0))
+top.grid(row=0, column=0, sticky="ew")
+nb = ttk.Notebook(root)
+nb.grid(row=1, column=0, sticky="nsew", padx=10, pady=8)
+tabs = {}
+for name in ("Sounds", "Notifications", "Rules", "Media"):
+    tabs[name] = ttk.Frame(nb, padding=10)
+    nb.add(tabs[name], text=name)
 
-band = ttk.LabelFrame(left, text="Mi Band", padding=6)
+band = ttk.LabelFrame(top, text="Mi Band", padding=8)
 band.pack(fill="x")
+band.columnconfigure((0, 1, 2, 3), weight=1)
 mac = tk.StringVar(value=cfg["band_mac"])
 mac.trace_add("write", lambda *_: (cfg.update(band_mac=mac.get().strip()), save()))
 ttk.Entry(band, textvariable=mac, width=20).grid(row=0, column=0, columnspan=4, sticky="ew")
@@ -236,9 +248,9 @@ def open_settings():
     ttk.Label(settings, text="Stop the watcher first: the band takes one connection.", foreground="gray").pack(anchor="w")
 
 
-sound_editor(left).pack(fill="both", expand=True, pady=8)
+sound_editor(tabs["Sounds"]).pack(fill="both", expand=True, pady=(0, 8))
 
-trig = ttk.LabelFrame(left, text="Sound settings", padding=6)
+trig = ttk.LabelFrame(tabs["Sounds"], text="Sound settings", padding=6)
 trig.pack(fill="x")
 check(trig, "Only buzz for the sounds above (off = any short sound from the RDP app)", "match_sounds")
 grid = ttk.Frame(trig)
@@ -247,17 +259,47 @@ field(grid, 0, "Match score needed (0.5-1.0)", "match_score", float, 0.5, 1.0, 0
 field(grid, 1, "Any-sound mode: loudness (0-1)", "threshold", float, 0, 1, 0.01)
 field(grid, 2, "Any-sound mode: max seconds", "max_sound_sec", float, 0.5, 30, 0.5)
 
-list_editor(right, "Apps whose audio counts (Remote Desktop)", "rdp_processes",
-            "Process names, e.g. mstsc.exe. Empty = all system audio.").pack(fill="both", expand=True)
+list_editor(tabs["Sounds"], "Apps whose audio counts (Remote Desktop)", "rdp_processes",
+            "Process names, e.g. mstsc.exe. Empty = all system audio.").pack(fill="both", expand=True, pady=(8, 0))
 
-notif = ttk.LabelFrame(right, text="Windows notifications", padding=6)
-notif.pack(fill="both", expand=True, pady=8)
+notif = ttk.LabelFrame(tabs["Notifications"], text="Windows notifications", padding=6)
+notif.pack(fill="both", expand=True)
 check(notif, "Buzz for notifications", "toasts")
 check(notif, "Show the message text on the band (off = only vibrate)", "send_text")
 check(notif, "...from every app (off = only the apps below)", "toast_all")
 list_editor(notif, "Apps", "toast_apps", "Part of the app name, e.g. telegram.").pack(fill="both", expand=True)
 
-misc = ttk.Frame(right)
+list_editor(notif, "Only if the text contains one of these words (empty = any)", "toast_words",
+            "e.g. urgent, invoice, your name.").pack(fill="both", expand=True, pady=(6, 0))
+
+
+def entry(parent, row, label, key, ok):
+    var = tk.StringVar(value=str(cfg[key]))
+
+    def changed(*_):
+        try:
+            ok(var.get())
+            cfg[key] = var.get()
+            save()
+        except ValueError:
+            pass  # half-typed; keep the last good value
+
+    var.trace_add("write", changed)
+    ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w")
+    ttk.Entry(parent, textvariable=var, width=8).grid(row=row, column=1, sticky="e")
+
+
+rules = tabs["Rules"]
+quiet = ttk.LabelFrame(rules, text="Quiet hours", padding=6)
+quiet.pack(fill="x")
+check(quiet, "Don't buzz during these hours", "quiet")
+qg = ttk.Frame(quiet)
+qg.pack(fill="x")
+entry(qg, 0, "From (HH:MM)", "quiet_from", buzz.minutes)
+entry(qg, 1, "To (HH:MM)", "quiet_to", buzz.minutes)
+list_editor(rules, "Buzz when one of these programs closes", "watch_exit",
+            "e.g. blender.exe, handbrake.exe: a long job is done.").pack(fill="both", expand=True, pady=8)
+misc = ttk.Frame(rules)
 misc.pack(fill="x")
 field(misc, 0, "Min seconds between buzzes", "debounce_sec", float, 0, 60, 0.5)
 
@@ -267,20 +309,22 @@ def media_key(vk):
     ctypes.windll.user32.keybd_event(vk, 0, 2, 0)
 
 
-mediabox = ttk.LabelFrame(right, text="Media keys for the laptop's current player", padding=6)
+mediabox = ttk.LabelFrame(tabs["Media"], text="Media keys for whatever player is active on the laptop", padding=10)
 mediabox.pack(fill="x")
 for text, vk in [("Previous", 0xB1), ("Play / Pause", 0xB3), ("Stop", 0xB2), ("Next", 0xB0)]:
-    ttk.Button(mediabox, text=text, command=lambda vk=vk: media_key(vk)).pack(side="left", padx=2)
+    ttk.Button(mediabox, text=text, command=lambda vk=vk: media_key(vk)).pack(side="left", padx=4)
 
-bottom = ttk.Frame(root, padding=8)
-bottom.grid(row=1, column=0, columnspan=2, sticky="nsew")
-root.rowconfigure(1, weight=1)
+bottom = ttk.Frame(root, padding=(10, 0, 10, 10))
+bottom.grid(row=2, column=0, sticky="nsew")
+head = ttk.Frame(bottom)
+head.pack(fill="x")
 status = tk.StringVar(value="Stopped")
-toggle = ttk.Button(bottom, text="Start")
-toggle.pack(anchor="w")
-ttk.Label(bottom, textvariable=status).pack(anchor="w")
-log = tk.Text(bottom, height=8, state="disabled")
-log.pack(fill="both", expand=True)
+toggle = ttk.Button(head, text="Start", style="Start.TButton")
+toggle.pack(side="left")
+state_label = ttk.Label(head, textvariable=status, font=("Segoe UI", 11, "bold"), foreground="gray")
+state_label.pack(side="left", padx=12)
+log = tk.Text(bottom, height=5, state="disabled", relief="flat", background="#f5f6f8", font=("Consolas", 9))
+log.pack(fill="both", expand=True, pady=(8, 0))
 
 
 def set_running(on):
@@ -288,6 +332,7 @@ def set_running(on):
         b.state(["disabled"] if on else ["!disabled"])  # the band takes one connection at a time
     toggle.config(text="Stop" if on else "Start")
     status.set("Running" if on else "Stopped")
+    state_label.config(foreground="#1a7f37" if on else "gray")
 
 
 def on_toggle():

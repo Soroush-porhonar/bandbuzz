@@ -10,9 +10,9 @@ Your remote chat app plays a "new message" sound, a build finishes, a notificati
  program closes  ──┘   (rules: quiet hours, keywords, only these apps...)
 ```
 
-## Why it exists
+## The idea
 
-I work over Remote Desktop. The chat app on the remote machine plays a sound for every new message, but Windows never shows a notification for it, so a phone-style band sees nothing. BandBuzz **listens to the sound on the laptop** and matches it against the `.wav` files you give it, so it buzzes for *that* ding and not for every video or call.
+Some apps never show a Windows notification: a chat client inside a Remote Desktop session just plays a sound. BandBuzz **listens to that sound on the laptop** and matches it against the `.wav` files you give it, so your wrist buzzes for *that* ding and not for every video or call. Windows notifications, finished programs and keyword alerts work the same way.
 
 ## What it does
 
@@ -41,7 +41,7 @@ python gui.py          # or double-click BandBuzz.bat
 3. **Test buzz**.
 4. Sounds tab: **Add...** your sounds. Then press **Start**.
 
-The band only shows "connected" while **Start** is running. Stop the watcher before using **Band settings...** or Pair (the band accepts one connection).
+Press **Stop** before using **Band settings...** or Pair.
 
 Command line: `python buzz.py scan | test [--pair] | apply [en_US] | meter | match | toasts | texttest | run`.
 `match` prints a live similarity score for your sounds, which helps pick the score needed.
@@ -55,16 +55,11 @@ Clock sync is there too, because a reset band's clock is usually wrong. The comm
 
 The stock Mi Band 3 font (`.ft` from the Mi Fit app) has Arabic-script glyphs only in a table the notification screen doesn't read. `python fontpatch.py Mili_wuhan.ft Mili_wuhan_fa.ft` copies them into the table it does read, leaves English as it is, and checks the file still parses. Flash the new `.ft` with Gadgetbridge (Android).
 
-**Keep the original `.ft` to flash back, and flash only the font, never firmware, unless you know what you're doing.** The band forgets its pairing after a flash, so pair it again. I haven't tested other band models or hardware revisions. The font files are Xiaomi's and aren't in this repo.
+Keep the original `.ft` to flash back. The band forgets its pairing after a flash, so pair it again. The font files are Xiaomi's and aren't in this repo.
 
-## Limits, honestly
+## Private by design
 
-- Sound matching listens to the default speakers. Loud local audio at the same moment as the sound lowers the score. It was tested with synthetic and recorded files; compressed Remote Desktop audio may score lower, so use `match` to tune the score.
-- Sounds must be uncompressed `.wav` (8, 16 or 32-bit PCM).
-- Long messages are cut (about 200 English or 70 Persian characters).
-- The Mi Band 3 has no music page or button events, so media keys are laptop buttons, not wrist controls. The watch-face layout (for example adding a Persian date) lives in firmware, so it can't be changed from an app.
-- Settings and the band's login key live in `config.json`, your sounds in `sounds/`. Neither is committed.
-- Not affiliated with Xiaomi. Uses the band's standard BLE alert and its Mi Band 2/3 login handshake.
+Your settings and the band's login key live in `config.json`, and your sounds in `sounds/`. Neither is ever committed. Nothing leaves your laptop: no cloud, no account.
 
 ## Ideas that fit
 

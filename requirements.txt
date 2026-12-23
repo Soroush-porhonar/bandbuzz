@@ -12,3 +12,5 @@ winrt-Windows.UI.Notifications
 winrt-Windows.UI.Notifications.Management
 arabic-reshaper
 python-bidi
+pystray
+pillow

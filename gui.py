@@ -261,6 +261,17 @@ misc = ttk.Frame(right)
 misc.pack(fill="x")
 field(misc, 0, "Min seconds between buzzes", "debounce_sec", float, 0, 60, 0.5)
 
+def media_key(vk):
+    import ctypes
+    ctypes.windll.user32.keybd_event(vk, 0, 0, 0)  # key down, then up
+    ctypes.windll.user32.keybd_event(vk, 0, 2, 0)
+
+
+mediabox = ttk.LabelFrame(right, text="Media keys for the laptop's current player", padding=6)
+mediabox.pack(fill="x")
+for text, vk in [("Previous", 0xB1), ("Play / Pause", 0xB3), ("Stop", 0xB2), ("Next", 0xB0)]:
+    ttk.Button(mediabox, text=text, command=lambda vk=vk: media_key(vk)).pack(side="left", padx=2)
+
 bottom = ttk.Frame(root, padding=8)
 bottom.grid(row=1, column=0, columnspan=2, sticky="nsew")
 root.rowconfigure(1, weight=1)
@@ -304,6 +315,33 @@ def pump():
         log.config(state="disabled")
     root.after(100, pump)
 
+
+# ---- tray icon: closing or minimizing hides the window; the watcher keeps running ----
+def make_tray():
+    import pystray
+    from PIL import Image, ImageDraw
+    img = Image.new("RGB", (64, 64), "#1f6feb")
+    ImageDraw.Draw(img).ellipse((16, 16, 48, 48), fill="white")
+    show = lambda *_: root.after(0, lambda: (root.deiconify(), root.lift()))
+
+    def quit_(icon, *_):
+        if engine.running:
+            engine.stop()
+        icon.stop()
+        root.after(0, root.destroy)
+
+    icon = pystray.Icon("BandBuzz", img, "BandBuzz", pystray.Menu(
+        pystray.MenuItem("Show", show, default=True), pystray.MenuItem("Quit", quit_)))
+    icon.run_detached()
+    return icon
+
+
+try:
+    make_tray()
+    root.protocol("WM_DELETE_WINDOW", root.withdraw)
+    root.bind("<Unmap>", lambda e: root.after(0, root.withdraw) if e.widget is root and root.state() == "iconic" else None)
+except Exception as e:  # no tray available: behave like a normal window
+    buzz.LOG(f"tray icon unavailable: {e!r}")
 
 pump()
 root.mainloop()

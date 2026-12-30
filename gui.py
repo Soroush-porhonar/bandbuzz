@@ -1,10 +1,11 @@
 """BandBuzz window: edit sounds, apps and settings, start/stop the watcher. Run: python gui.py"""
 import asyncio
 import queue
+import re
 import shutil
 import threading
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from pathlib import Path
 
@@ -119,10 +120,56 @@ def sound_editor(parent):
         import winsound
         winsound.PlaySound(str(SOUNDS / name), winsound.SND_FILENAME | winsound.SND_ASYNC)
 
+    def record():
+        rec.state(["disabled"])
+        rec.config(text="Play the sound now...")
+
+        def job():
+            try:
+                result = buzz.record_sound(cfg)
+            except Exception as e:
+                result = e
+            root.after(0, done, result)
+
+        threading.Thread(target=job, daemon=True).start()
+
+    def done(result):
+        rec.state(["!disabled"])
+        rec.config(text="Record...")
+        root.deiconify()  # it may be in the tray or behind the Remote Desktop window
+        root.lift()
+        if isinstance(result, Exception):
+            messagebox.showerror("Recording failed", repr(result))
+            return
+        if result is None:
+            messagebox.showinfo("Nothing recorded", "No sound of up to 4 seconds was heard from the apps "
+                                "listed under \"Apps whose audio counts\".")
+            return
+        x, others = result
+        note = (f"\n\nAlso playing, so it is in the recording too: {', '.join(sorted(others))}.\n"
+                "Cancel and record again for a clean sound." if others else "")
+        name = simpledialog.askstring("Save sound", "Name for this sound:" + note, parent=root)
+        name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", name or "").strip(" .").removesuffix(".wav")
+        if not name:
+            return
+        path = SOUNDS / f"{name}.wav"
+        if path.exists() and not messagebox.askyesno("Replace sound", f"{path.name} exists. Replace it?"):
+            return
+        try:
+            buzz.write_wav(path, x)
+        except OSError as e:
+            messagebox.showerror("Could not save", str(e))
+            return
+        editor.refresh()
+        buzz.LOG(f"saved {path.name}")
+
     SOUNDS.mkdir(exist_ok=True)
-    return Editor(parent, "Sounds that buzz the band (.wav in the sounds folder)",
-                  lambda: [p.name for p in sorted(SOUNDS.glob("*.wav"))], add, remove, entry=False,
-                  extra=[("Play", play)])
+    editor = Editor(parent, "Sounds that buzz the band (.wav in the sounds folder)",
+                    lambda: [p.name for p in sorted(SOUNDS.glob("*.wav"))], add, remove, entry=False,
+                    extra=[("Play", play)])
+    rec = ttk.Button(editor, text="Record...", command=record)  # not in `extra`: needs no selected row
+    rec.grid(row=1, column=3, pady=(4, 0))
+    return editor
 
 
 def field(parent, row, label, key, cast, lo=None, hi=None, step=None):
@@ -170,15 +217,28 @@ band.columnconfigure((0, 1, 2, 3), weight=1)
 mac = tk.StringVar(value=cfg["band_mac"])
 mac.trace_add("write", lambda *_: (cfg.update(band_mac=mac.get().strip()), save()))
 ttk.Entry(band, textvariable=mac, width=20).grid(row=0, column=0, columnspan=4, sticky="ew")
-band_buttons = [
+
+
+def try_band(pattern=None):
+    if engine.running:
+        engine.try_band(pattern)  # the band takes one connection: use the open one
+    elif pattern:
+        bg(buzz.vibe_once, cfg, pattern)
+    else:
+        bg(buzz.test_once, cfg, False)
+
+
+find, pair, test, settings = (
     ttk.Button(band, text="Find band...", command=lambda: bg(find_dialog)),
     ttk.Button(band, text="Pair (tap band)", command=lambda: bg(buzz.test_once, cfg, True)),
-    ttk.Button(band, text="Test buzz", command=lambda: bg(buzz.test_once, cfg, False)),
+    ttk.Button(band, text="Test buzz", command=try_band),
     ttk.Button(band, text="Band settings...", command=lambda: open_settings()),
-]
-for i, b in enumerate(band_buttons):
+)
+for i, b in enumerate((find, pair, test, settings)):
     b.grid(row=1, column=i, pady=(4, 0), sticky="ew")
-ttk.Label(band, text="Pair once per band, then Test buzz. Empty address = auto-find.",
+band_buttons = [find, pair, settings]  # these need Stop first
+ttk.Label(band, text="Pair once per band, then Test buzz. Empty address = auto-find.\n"
+          "While running, press Stop to find, pair or change band settings.",
           foreground="gray").grid(row=2, column=0, columnspan=4, sticky="w")
 
 
@@ -304,9 +364,7 @@ tryit = ttk.Frame(rules)
 tryit.pack(fill="x")
 ttk.Label(tryit, text="Try on the band:").pack(side="left")
 for name in buzz.PATTERNS:
-    b = ttk.Button(tryit, text=name, width=7, command=lambda n=name: bg(buzz.vibe_once, cfg, n))
-    b.pack(side="left", padx=2)
-    band_buttons.append(b)
+    ttk.Button(tryit, text=name, width=7, command=lambda n=name: try_band(n)).pack(side="left", padx=2)
 list_editor(rules, "Buzz when one of these programs closes", "watch_exit",
             "e.g. blender.exe, handbrake.exe: a long job is done.").pack(fill="both", expand=True, pady=8)
 misc = ttk.Frame(tabs["Notifications"])
@@ -339,7 +397,7 @@ log.pack(fill="both", expand=True, pady=(8, 0))
 
 def set_running(on):
     for b in band_buttons:
-        b.state(["disabled"] if on else ["!disabled"])  # the band takes one connection at a time
+        b.state(["disabled"] if on else ["!disabled"])
     toggle.config(text="Stop" if on else "Start")
     status.set("Running" if on else "Stopped")
     state_label.config(foreground="#1a7f37" if on else "gray")

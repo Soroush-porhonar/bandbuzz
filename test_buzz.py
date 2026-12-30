@@ -113,3 +113,97 @@ assert pick_pattern(r, "Mail", "x") is None and pick_pattern([], "Telegram") is 
 assert pick_pattern(["bad=nope", "mail=long"], "Mail") == "long"                       # a bad rule doesn't hide a later good one
 assert all(on > 0 for p in PATTERNS.values() for on, off in p)
 print("patterns ok")
+
+# --- recording a reference ---
+import threading
+from types import SimpleNamespace
+
+assert len(to_sr(np.zeros(0), 44100)) == 0              # the buffer is empty right after a hit
+buzz.SOUNDS = Path(tempfile.mkdtemp())
+buzz.write_wav(buzz.SOUNDS / "rec.wav", hear(ding([660, 990, 1320]), noise=0))  # loopback silence is digital zero
+m = Matcher()
+m.reload()
+assert m.best(hear(ding([660, 990, 1320])))[0] > 0.9
+assert m.best(hear(ding([300, 450, 2400])))[0] < DEFAULTS["match_score"]
+
+
+class FakeRec:
+    made = []
+
+    def __init__(self):
+        FakeRec.made.append(self)
+        self.heard, self.stopped, self.asked = True, False, None
+
+    def start(self):
+        pass
+
+    def current(self):
+        return len(FakeRec.made) > 1                    # the first one reports "the output changed"
+
+    def recent(self, sec):
+        self.asked = sec
+        return live if self.heard else np.zeros(0)
+
+    def clear(self):
+        self.heard = False
+
+    def stop(self):
+        self.stopped = True
+
+
+clock, live = [100.0], hear(ding([660, 990, 1320]))
+buzz.time = SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda s: clock.__setitem__(0, clock[0] + s))
+buzz.Loopback, buzz.other_audible = FakeRec, lambda cfg: {"Spotify.exe"}
+
+
+def record(peaks):
+    it = iter(peaks)
+    buzz.rdp_peak = lambda cfg: next(it, 0.0)
+    return buzz.record_sound(DEFAULTS, wait=10)
+
+
+x, others = record([0] * 4 + [0.2] * 12)                # a 0.6 s sound
+assert x is live and others == {"Spotify.exe"} and 1.2 < FakeRec.made[-1].asked < 1.5 and FakeRec.made[-1].stopped
+assert record([0.2] * 100) is None and FakeRec.made[-1].stopped   # 5 s: too long
+assert record([]) is None                               # silence
+print("record ok")
+
+
+# --- the watcher survives errors, follows the output device, buzzes once per sound ---
+class Stop(threading.Event):
+    def wait(self, timeout=None):                       # no real 2 s pause in the test
+        return self.is_set()
+
+
+stop, calls, logs, hits = Stop(), [], [], []
+buzz.LOG = logs.append
+
+
+def flaky(cfg):
+    calls.append(1)
+    if len(calls) == 1:
+        raise OSError("boom")
+    if len(calls) == 3:
+        stop.set()
+    return 0.0
+
+
+buzz.rdp_peak = flaky
+buzz.audio_worker({**DEFAULTS, "match_sounds": False}, hits.append, stop)
+assert len(calls) == 3 and "boom" in logs[0]
+
+FakeRec.made, stop, calls = [], Stop(), []
+
+
+def loud(cfg):
+    calls.append(1)
+    if len(calls) == 100:
+        stop.set()
+    return 0.2
+
+
+buzz.rdp_peak = loud
+buzz.audio_worker(DEFAULTS, hits.append, stop)
+assert len(FakeRec.made) == 2 and all(r.stopped for r in FakeRec.made)
+assert len(hits) == 2, hits                             # one per recorder: heard audio is cleared after a hit
+print("watcher ok")

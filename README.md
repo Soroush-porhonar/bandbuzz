@@ -12,13 +12,14 @@ Your remote chat app plays a "new message" sound, a build finishes, a notificati
 
 ## The idea
 
-Some apps never show a Windows notification: a chat client inside a Remote Desktop session just plays a sound. BandBuzz **listens to that sound on the laptop** and matches it against the `.wav` files you give it, so your wrist buzzes for *that* ding and not for every video or call. Windows notifications, finished programs and keyword alerts work the same way.
+Some apps never show a Windows notification: a chat client inside a Remote Desktop session just plays a sound. BandBuzz **listens to that sound on the laptop** and matches it against sounds you record in the app (or `.wav` files you give it), so your wrist buzzes for *that* ding and not for every video or call. Windows notifications, finished programs and keyword alerts work the same way.
 
 ## What it does
 
 | | |
 |---|---|
-| **Sound fingerprinting** | Drop `.wav` files into `sounds/`. BandBuzz compares what your speakers play with them (volume-independent, 90% similarity by default) and only buzzes on a match. Only the Remote Desktop client's audio is checked, so music and calls elsewhere are ignored. |
+| **Record a sound** | Press **Record...**, let the ding play, give it a name. The reference is what your speakers really got, compression and all. |
+| **Sound fingerprinting** | Record sounds, or drop `.wav` files into `sounds/`. BandBuzz compares what your speakers play with them (volume-independent, 85% similarity by default) and only buzzes on a match. Only the Remote Desktop client's audio is checked, so music and calls elsewhere are ignored. |
 | **Windows notifications** | Buzz for every app, or only the ones you name. The band shows the app and the message. |
 | **Rules** | Keyword filter ("only if it says *urgent*"), quiet hours (nothing buzzes 22:00–08:00, crossing midnight works), and **program watcher**: buzz when `blender.exe`, a build or a download manager closes. |
 | **Persian and Arabic text** | The band has no Arabic-script font in the table it reads for notifications. `fontpatch.py` builds a patched font, and BandBuzz joins and orders the letters and wraps the lines so the text reads right on a 1-inch screen. |
@@ -39,9 +40,9 @@ python gui.py          # or double-click BandBuzz.bat
 1. In the Mi Fit / Zepp Life phone app, remove the band (a band talks to one device at a time). Don't pair it in Windows Bluetooth settings.
 2. **Find band...**, double-click your band, then **Pair (tap band)** and tap the band when it vibrates. Once per band. If it says `auth failed`, tap the band sooner and try again.
 3. **Test buzz**.
-4. Sounds tab: **Add...** your sounds. Then press **Start**.
+4. Sounds tab: **Record...** your sounds (click, then make the sound play within 60 s; up to 4 s long; keep music off), or **Add...** `.wav` files. Then press **Start**. Record also works while running.
 
-Press **Stop** before using **Band settings...** or Pair.
+Press **Stop** before using **Find band...**, **Band settings...** or Pair: the band takes one connection. **Test buzz** and the pattern buttons also work while running.
 
 Command line: `python buzz.py scan | test [--pair] | apply [en_US] | meter | match | toasts | texttest | run`.
 `match` prints a live similarity score for your sounds, which helps pick the score needed.

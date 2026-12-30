@@ -5,6 +5,7 @@ python buzz.py scan | test [--pair] | apply [en_US] | meter | match | toasts | r
 import asyncio
 import collections
 import json
+import os
 import secrets
 import subprocess
 import sys
@@ -23,7 +24,7 @@ DEFAULTS = {
     "auth_key": "",                # 16 random bytes (hex), made on first run; the band learns it on `Pair`
     "rdp_processes": ["mstsc.exe", "msrdc.exe"],  # whose audio counts; empty = all system audio
     "match_sounds": True,          # True: only buzz for files in sounds/; False: any short RDP sound
-    "match_score": 0.90,           # 0..1 similarity needed to count as the same sound
+    "match_score": 0.85,           # 0..1 similarity needed to count as the same sound
     "threshold": 0.05,             # peak level (0..1) that counts as a sound when not matching
     "max_sound_sec": 3.0,          # when not matching, longer sounds (video, calls) are ignored
     "send_text": True,             # show the message on the band; False = only vibrate
@@ -239,7 +240,7 @@ SR, FR, HOP, BANDS = 16000, 512, 256, 32  # work at 16 kHz mono, 32-ms frames, 3
 
 def to_sr(x, rate):
     import numpy as np
-    if rate == SR:
+    if rate == SR or not len(x):  # np.interp rejects an empty buffer (44.1 kHz devices)
         return x
     if rate % SR == 0:
         k = rate // SR
@@ -280,6 +281,16 @@ def read_wav(path):
     return x.reshape(-1, ch).mean(1), rate
 
 
+def write_wav(path, x):
+    """Mono float samples at SR -> 16-bit WAV, the format the matcher works in."""
+    import numpy as np
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        w.writeframes((np.clip(x, -1, 1) * 32767).astype(np.int16).tobytes())
+
+
 class Matcher:
     """Scores recent audio against every .wav in SOUNDS (1.0 = identical shape)."""
 
@@ -316,18 +327,24 @@ class Matcher:
         return out
 
 
+PA_LOCK = threading.Lock()  # PortAudio setup/teardown is not thread-safe: two at once crash Python
+
+
+def default_output():
+    from pycaw.pycaw import AudioUtilities
+    return AudioUtilities.GetSpeakers().id
+
+
 class Loopback:
     """Records what the default speakers play (WASAPI loopback) into a rolling buffer."""
 
     def __init__(self, keep_sec=6):
         self.keep, self.chunks, self.n, self.lock = keep_sec, collections.deque(), 0, threading.Lock()
+        self.pa = self.stream = self.output = None
 
     def start(self):
         import numpy as np
         import pyaudiowpatch as pa
-        self.pa = pa.PyAudio()
-        d = self.pa.get_default_wasapi_loopback()  # shortcut: follows the default device at start only
-        self.rate, ch = int(d["defaultSampleRate"]), d["maxInputChannels"]
 
         def cb(data, frames, t, status):
             x = np.frombuffer(data, np.int16).reshape(-1, ch).mean(1) / 32768
@@ -338,8 +355,22 @@ class Loopback:
                     self.n -= len(self.chunks.popleft())
             return None, pa.paContinue
 
-        self.stream = self.pa.open(format=pa.paInt16, channels=ch, rate=self.rate, input=True,
-                                   frames_per_buffer=1024, input_device_index=d["index"], stream_callback=cb)
+        with PA_LOCK:
+            self.output = default_output()
+            self.pa = pa.PyAudio()
+            d = self.pa.get_default_wasapi_loopback()
+            self.rate, ch = int(d["defaultSampleRate"]), d["maxInputChannels"]
+            self.stream = self.pa.open(format=pa.paInt16, channels=ch, rate=self.rate, input=True,
+                                       frames_per_buffer=1024, input_device_index=d["index"], stream_callback=cb)
+
+    def current(self):
+        """False once the default output changed or the stream died: stop and start a new one."""
+        return default_output() == self.output and self.stream.is_active()
+
+    def clear(self):
+        with self.lock:
+            self.chunks.clear()
+            self.n = 0
 
     def recent(self, sec):
         import numpy as np
@@ -348,8 +379,15 @@ class Loopback:
         return to_sr(x[-int(sec * self.rate):], self.rate)
 
     def stop(self):
-        self.stream.close()
-        self.pa.terminate()
+        with PA_LOCK:
+            try:
+                if self.stream:
+                    self.stream.close()
+            except Exception as e:
+                LOG(f"closing the recorder: {e!r}")  # the device may be gone already
+            if self.pa:
+                self.pa.terminate()
+            self.pa = self.stream = None
 
 
 # ---- audio worker (own thread: pycaw's COM must not share a thread with bleak) ----
@@ -363,9 +401,55 @@ def rdp_peak(cfg):
     return peak
 
 
+def other_audible(cfg):
+    """Programs outside rdp_processes (and outside BandBuzz) that are making sound right now."""
+    from pycaw.pycaw import AudioUtilities, IAudioMeterInformation
+    names, out = {p.lower() for p in cfg["rdp_processes"]}, set()
+    if names:
+        for s in AudioUtilities.GetAllSessions():
+            name = s.Process.name() if s.Process else "Windows sounds"
+            if (name.lower() not in names and s.ProcessId != os.getpid()
+                    and s._ctl.QueryInterface(IAudioMeterInformation).GetPeakValue() > 0.005):
+                out.add(name)
+    return out
+
+
+def record_sound(cfg, wait=60):
+    """Capture one short sound of the RDP app as the speakers get it.
+    -> (16 kHz samples, other programs heard meanwhile), or None if none ended within `wait` seconds."""
+    import comtypes
+    comtypes.CoInitialize()
+    rec, blip, others = Loopback(), Blip(0.005, 4.0, 0.5), set()  # 4 s: longer would not fit the 6 s buffer
+    try:
+        rec.start()
+        end = time.monotonic() + wait
+        while (now := time.monotonic()) < end:
+            start = blip.start
+            if blip.feed(rdp_peak(cfg), now):
+                return rec.recent(now - start + 0.2), others
+            if blip.start is None:
+                others.clear()  # only what plays along with the sound is in the recording
+            else:
+                others |= other_audible(cfg)
+            time.sleep(0.05)
+    finally:
+        rec.stop()
+
+
 def audio_worker(cfg, emit, stop, verbose=False):
+    import comtypes
+    comtypes.CoInitialize()  # every thread that talks to Windows audio needs its own
+    while not stop.is_set():
+        try:
+            watch_audio(cfg, emit, stop, verbose)
+        except Exception as e:
+            LOG(f"audio watcher error, retrying: {e!r}")
+            stop.wait(2)
+
+
+def watch_audio(cfg, emit, stop, verbose):
     blip, matcher, loop_rec = Blip(0, 0), Matcher(), None
-    last_active = last_eval = holdoff = 0.0
+    last_active = last_eval = last_check = 0.0
     try:
         while not stop.is_set():
             now = time.monotonic()
@@ -377,25 +461,29 @@ def audio_worker(cfg, emit, stop, verbose=False):
             if cfg["match_sounds"]:
                 matcher.reload()
             if cfg["match_sounds"] and matcher.t:
+                if loop_rec and now - last_check >= 2:
+                    last_check = now
+                    if not loop_rec.current():
+                        LOG("sound output changed, reopening the recorder")
+                        loop_rec.stop()
+                        loop_rec = None
                 if loop_rec is None:
                     loop_rec = Loopback()
                     loop_rec.start()
-                # only listen while the RDP client was audible recently, and not right after a hit
-                if now - last_eval >= 0.25 and now - last_active < matcher.seconds() and now > holdoff:
+                # only listen while the RDP client was audible recently
+                if now - last_eval >= 0.25 and now - last_active < matcher.seconds():
                     last_eval = now
                     score, name = matcher.best(loop_rec.recent(matcher.seconds()))
                     if verbose and score > 0.5:
                         LOG(f"score {score:.2f} {name}")
                     if score >= cfg["match_score"]:
                         emit(f"sound {name} ({score:.2f})")
-                        holdoff = now + matcher.seconds()
+                        loop_rec.clear()  # never match the same audio twice
             else:
                 blip.th, blip.max = cfg["threshold"], cfg["max_sound_sec"]
                 if blip.feed(peak, now):
                     emit("rdp sound")
             time.sleep(0.05)
-    except Exception as e:
-        LOG(f"audio watcher stopped: {e!r}")
     finally:
         if loop_rec:
             loop_rec.stop()
@@ -574,7 +662,7 @@ class Engine:
     """Band + toast listener on an asyncio thread, sound watcher on its own thread."""
 
     def __init__(self, cfg):
-        self.cfg, self.thread, self.loop, self.task = cfg, None, None, None
+        self.cfg, self.thread, self.loop, self.task, self.band = cfg, None, None, None, None
 
     @property
     def running(self):
@@ -587,6 +675,7 @@ class Engine:
             pass
 
     def start(self):
+        self.band = None
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
 
@@ -594,6 +683,14 @@ class Engine:
         if self.running:
             self.loop.call_soon_threadsafe(self.task.cancel)
             self.thread.join(10)
+
+    def try_band(self, pattern=None):
+        """Test buzz (or one vibration pattern) over the open connection, from the GUI thread."""
+        if not self.band:
+            LOG("still starting, try again")
+            return
+        LOG(f"sending {pattern or 'buzz'}")
+        asyncio.run_coroutine_threadsafe(self.band.vibrate(pattern) if pattern else self.band.buzz(), self.loop)
 
     async def _toasts(self, q):
         from winrt.windows.ui.notifications import NotificationKinds
@@ -649,7 +746,7 @@ class Engine:
     async def _main(self):
         self.loop, self.task = asyncio.get_running_loop(), asyncio.current_task()
         q, stop, loop = asyncio.Queue(), threading.Event(), asyncio.get_running_loop()
-        band = Band(self.cfg)
+        self.band = band = Band(self.cfg)
         jobs = [asyncio.create_task(band.keep()), asyncio.create_task(self._toasts(q)), asyncio.create_task(self._programs(q))]
         threading.Thread(target=audio_worker, daemon=True, args=(
             self.cfg, lambda why: loop.call_soon_threadsafe(q.put_nowait, why), stop, True)).start()

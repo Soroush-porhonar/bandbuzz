@@ -207,3 +207,42 @@ buzz.audio_worker(DEFAULTS, hits.append, stop)
 assert len(FakeRec.made) == 2 and all(r.stopped for r in FakeRec.made)
 assert len(hits) == 2, hits                             # one per recorder: heard audio is cleared after a hit
 print("watcher ok")
+
+
+# --- alerts from other programs ---
+import asyncio
+import socket
+
+from buzz import Engine, claude_alert, project_folder
+
+ev = {"hook_event_name": "Stop", "cwd": r"d:\Projects\Test DAF\backend", "background_tasks": []}
+assert claude_alert(ev, "x") == ("Claude done", "x")
+assert claude_alert({**ev, "background_tasks": [{"type": "shell"}]}, "x")[0] == "Claude done"  # a server left running
+assert claude_alert({**ev, "background_tasks": [{"type": "subagent"}]}, "x") is None
+assert claude_alert({**ev, "background_tasks": [{"type": "workflow"}]}, "x") is None
+assert claude_alert({"hook_event_name": "StopFailure"}, "x")[0] == "Claude stopped"
+assert claude_alert({"hook_event_name": "Notification"}, "x")[0] == "Claude needs you"
+assert claude_alert({"hook_event_name": "PreToolUse"}, "x") is None
+assert project_folder(ev, {"CLAUDE_PROJECT_DIR": r"d:\Projects\Test DAF"}) == "Test DAF"   # not "backend"
+assert project_folder(ev, {}) == "backend"
+
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:  # a free port, not the real one
+    s.bind(("127.0.0.1", 0))
+    buzz.PORT = s.getsockname()[1]
+
+
+async def alerts():
+    q = asyncio.Queue()
+    job = asyncio.create_task(Engine(DEFAULTS)._sends(q))
+    await asyncio.sleep(0.2)
+    buzz.send("Claude done", "\u067e\u0631\u0648\u0698\u0647")
+    assert await asyncio.wait_for(q.get(), 5) == ("Claude done", "\u067e\u0631\u0648\u0698\u0647")
+    await asyncio.wait_for(Engine(DEFAULTS)._sends(q), 5)  # port taken: it logs and gives up
+    assert "cannot take alerts" in logs[-1]
+    job.cancel()
+    await asyncio.gather(job, return_exceptions=True)
+
+
+asyncio.run(alerts())
+buzz.send("nobody listens")  # BandBuzz closed: no error
+print("alerts ok")

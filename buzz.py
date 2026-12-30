@@ -1,12 +1,14 @@
 """BandBuzz: buzz a Mi Band 3 when the laptop plays a known sound or shows a Windows toast.
 
 python buzz.py scan | test [--pair] | apply [en_US] | meter | match | toasts | run      (GUI: python gui.py)
+python buzz.py send TITLE [TEXT]   buzz from any script; `claude` does the same from a Claude Code hook
 """
 import asyncio
 import collections
 import json
 import os
 import secrets
+import socket
 import subprocess
 import sys
 import threading
@@ -17,6 +19,7 @@ from pathlib import Path
 HERE = Path(__file__).parent
 CONFIG = HERE / "config.json"
 SOUNDS = HERE / "sounds"
+PORT = 8763  # where a running BandBuzz takes alerts from other programs on this laptop
 LOG = print  # the GUI swaps this for its own log function
 
 DEFAULTS = {
@@ -232,6 +235,27 @@ class Debounce:
             return False
         self.t = now
         return True
+
+
+# ---- alerts from other programs ---------------------------------------------
+def send(title, body=""):
+    """Ask a running BandBuzz to buzz. Nothing happens, and nothing fails, if it is closed."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.sendto(f"{title[:100]}\n{body[:1000]}".encode(errors="replace"), ("127.0.0.1", PORT))
+
+
+def claude_alert(d, folder):
+    """Claude Code hook data -> (title, body) for the band, or None to stay quiet."""
+    event = d.get("hook_event_name")
+    if event == "Stop" and any(t.get("type") in ("subagent", "workflow") for t in d.get("background_tasks") or []):
+        return None  # Claude carries on by itself when that work ends
+    title = {"Stop": "Claude done", "StopFailure": "Claude stopped", "Notification": "Claude needs you"}.get(event)
+    return (title, folder) if title else None
+
+
+def project_folder(d, env=os.environ):
+    """Name of the session's project. The hook's cwd alone moves when Claude runs `cd`."""
+    return Path(env.get("CLAUDE_PROJECT_DIR") or d.get("cwd") or "").name
 
 
 # ---- sound matching ---------------------------------------------------------
@@ -743,11 +767,30 @@ class Engine:
                 LOG(f"program watcher error: {e!r}")
             await asyncio.sleep(5)
 
+    async def _sends(self, q):
+        """Alerts from other programs: one UDP message each, "title\nbody"."""
+        class Inbox(asyncio.DatagramProtocol):
+            def datagram_received(inbox, data, addr):
+                title, _, body = data.decode(errors="replace").partition("\n")
+                q.put_nowait((title or "BandBuzz", body))
+
+        try:
+            transport, _ = await asyncio.get_running_loop().create_datagram_endpoint(
+                Inbox, local_addr=("127.0.0.1", PORT))
+        except OSError as e:  # e.g. a second BandBuzz: everything else keeps working
+            LOG(f"cannot take alerts from other programs on port {PORT}: {e!r}")
+            return
+        try:
+            await asyncio.Event().wait()  # until stop cancels this job
+        finally:
+            transport.close()
+
     async def _main(self):
         self.loop, self.task = asyncio.get_running_loop(), asyncio.current_task()
         q, stop, loop = asyncio.Queue(), threading.Event(), asyncio.get_running_loop()
         self.band = band = Band(self.cfg)
-        jobs = [asyncio.create_task(band.keep()), asyncio.create_task(self._toasts(q)), asyncio.create_task(self._programs(q))]
+        jobs = [asyncio.create_task(band.keep()), asyncio.create_task(self._toasts(q)), asyncio.create_task(self._programs(q)),
+                asyncio.create_task(self._sends(q))]
         threading.Thread(target=audio_worker, daemon=True, args=(
             self.cfg, lambda why: loop.call_soon_threadsafe(q.put_nowait, why), stop, True)).start()
         LOG("running")
@@ -780,6 +823,13 @@ class Engine:
 def main(cmd, flags):
     if sys.stdout:  # Persian text in log lines must not crash a cp1252 console
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    # these two need no settings: reading config.json while the window rewrites it could lose the alert
+    if cmd == "send" and flags:  # python buzz.py send "Title" "text"
+        return send(flags[0], " ".join(flags[1:]))
+    if cmd == "claude":  # a Claude Code hook: its data arrives on stdin, as UTF-8
+        d = json.load(sys.stdin.buffer)
+        alert = claude_alert(d, project_folder(d))
+        return send(*alert) if alert else None
     cfg = load_config()
     if cmd == "scan":
         for r in asyncio.run(scan_band()):

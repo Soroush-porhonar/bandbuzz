@@ -7,7 +7,8 @@ Your remote chat app plays a "new message" sound, a build finishes, a notificati
 ```
  laptop speakers ──┐
  Windows toasts  ──┼──▶  BandBuzz  ──Bluetooth LE──▶  Mi Band 3: buzz + message text
- program closes  ──┘   (rules: quiet hours, keywords, only these apps...)
+ program closes  ──┤   (rules: quiet hours, keywords, only these apps...)
+ other programs  ──┘
 ```
 
 ## The idea
@@ -22,6 +23,7 @@ Some apps never show a Windows notification: a chat client inside a Remote Deskt
 | **Sound fingerprinting** | Record sounds, or drop `.wav` files into `sounds/`. BandBuzz compares what your speakers play with them (volume-independent, 85% similarity by default) and only buzzes on a match. Only the Remote Desktop client's audio is checked, so music and calls elsewhere are ignored. |
 | **Windows notifications** | Buzz for every app, or only the ones you name. The band shows the app and the message. |
 | **Rules** | Keyword filter ("only if it says *urgent*"), quiet hours (nothing buzzes 22:00–08:00, crossing midnight works), and **program watcher**: buzz when `blender.exe`, a build or a download manager closes. |
+| **Alerts from your own programs** | Any script on the laptop can buzz the band with one command. Claude Code can use it to tell you it has [finished or needs you](#claude-code). |
 | **Persian and Arabic text** | The band has no Arabic-script font in the table it reads for notifications. `fontpatch.py` builds a patched font, and BandBuzz joins and orders the letters and wraps the lines so the text reads right on a 1-inch screen. |
 | **Band settings from the PC** | Language, which items the band's menu shows (and in what order), 12/24 h clock, date, raise-wrist, wrist-twist, goal and "lost the laptop" vibrations, clock sync. One window, one **Apply** button. |
 | **Media keys** | Previous, play/pause, stop, next for whatever player is active on the laptop. |
@@ -44,8 +46,46 @@ python gui.py          # or double-click BandBuzz.bat
 
 Press **Stop** before using **Find band...**, **Band settings...** or Pair: the band takes one connection. **Test buzz** and the pattern buttons also work while running.
 
-Command line: `python buzz.py scan | test [--pair] | apply [en_US] | meter | match | toasts | texttest | run`.
+Command line: `python buzz.py scan | test [--pair] | apply [en_US] | meter | match | toasts | texttest | send TITLE [TEXT] | claude | run`.
 `match` prints a live similarity score for your sounds, which helps pick the score needed.
+
+## Alerts from your own programs
+
+While BandBuzz is open and started:
+
+```
+python buzz.py send "Backup" "finished"
+```
+
+The alert goes through the same quiet hours and vibration patterns as the others. It travels over `127.0.0.1` (UDP port 8763), so other computers can't reach it. If BandBuzz is closed, nothing happens and the command does not fail.
+
+### Claude Code
+
+Claude Code can run `buzz.py claude` from its [hooks](https://code.claude.com/docs/en/hooks), so your wrist says when it has finished or needs you. It works for sessions that run on this laptop: VS Code, the terminal, and the desktop app's local Code sessions (not cloud or SSH sessions).
+
+Add this to `~/.claude/settings.json` with your own paths, next to any hooks you already have:
+
+```json
+{
+  "hooks": {
+    "Stop": [
+      { "hooks": [{ "type": "command", "async": true,
+        "command": "C:\\path\\to\\pythonw.exe", "args": ["C:\\path\\to\\bandbuzz\\buzz.py", "claude"] }] }
+    ],
+    "StopFailure": [
+      { "hooks": [{ "type": "command", "async": true,
+        "command": "C:\\path\\to\\pythonw.exe", "args": ["C:\\path\\to\\bandbuzz\\buzz.py", "claude"] }] }
+    ],
+    "Notification": [
+      { "matcher": "permission_prompt|elicitation_dialog|elicitation_url_dialog",
+        "hooks": [{ "type": "command", "async": true,
+        "command": "C:\\path\\to\\pythonw.exe", "args": ["C:\\path\\to\\bandbuzz\\buzz.py", "claude"] }] }
+    ]
+  }
+}
+```
+
+The band shows "Claude done", "Claude stopped" (usage limit or API error) or "Claude needs you", with the project folder's name. "Needs you" comes a few seconds after Claude asks, and not at all if you answer first. For a different feel, add `needs you=triple` as a vibration pattern on the Rules tab; a pattern vibrates without showing text.
 
 ## Band settings
 

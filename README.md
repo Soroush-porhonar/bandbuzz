@@ -65,7 +65,7 @@ Everything is set up in one window. No files to edit.
 
 ### Catches what matters
 
-| | |
+| Feature | What it does |
 |---|---|
 | **Sound recognition** | Press **Record...** and let the sound play, or add `.wav` files. BandBuzz compares what your speakers play with them, whatever the volume (85% similarity by default). By default it listens only to the Remote Desktop client, so music and calls elsewhere are ignored. |
 | **Windows notifications** | Every app or only the ones you name, with an optional keyword filter. The band shows the app and the message. |
@@ -74,7 +74,7 @@ Everything is set up in one window. No files to edit.
 
 ### Stays out of your way
 
-| | |
+| Feature | What it does |
 |---|---|
 | **Quiet hours** | Nothing buzzes between the times you set, including across midnight. |
 | **Vibration patterns** | Single, double, triple, long or SOS per app or sound, so you know what it is without looking. |
@@ -83,7 +83,7 @@ Everything is set up in one window. No files to edit.
 
 ### More
 
-| | |
+| Feature | What it does |
 |---|---|
 | **Persian and Arabic** | Readable right-to-left text on the band, with a [patched font](#persian-and-arabic-text). |
 | **Band settings from the PC** | Language, menu items, clock format, raise-to-wake, clock sync and more. |

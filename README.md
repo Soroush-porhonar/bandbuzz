@@ -86,7 +86,7 @@ Add this to `~/.claude/settings.json` with your own paths, next to any hooks you
 }
 ```
 
-The band shows "Claude done", "Claude stopped" (usage limit or API error) or "Claude needs you", with the project folder's name. "Needs you" comes a few seconds after Claude asks, and not at all if you answer first. For a different feel, add `needs you=triple` as a vibration pattern on the Rules tab; a pattern vibrates without showing text.
+The band shows the project folder's name as the title and "Claude Code is done", "Claude Code stopped" (usage limit or API error) or "Claude Code needs you" as the message. "Needs you" comes a few seconds after Claude asks, and not at all if you answer first. For a different feel, add `needs you=triple` as a vibration pattern on the Rules tab; a pattern vibrates without showing text.
 
 ## If the band keeps disconnecting
 

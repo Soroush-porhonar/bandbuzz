@@ -252,8 +252,8 @@ def claude_alert(d, folder):
     event = d.get("hook_event_name")
     if event == "Stop" and any(t.get("type") in ("subagent", "workflow") for t in d.get("background_tasks") or []):
         return None  # Claude carries on by itself when that work ends
-    title = {"Stop": "Claude done", "StopFailure": "Claude stopped", "Notification": "Claude needs you"}.get(event)
-    return (title, folder) if title else None
+    text = {"Stop": "Claude Code is done", "StopFailure": "Claude Code stopped", "Notification": "Claude Code needs you"}.get(event)
+    return (folder or "Claude Code", text) if text else None
 
 
 def project_folder(d, env=os.environ):

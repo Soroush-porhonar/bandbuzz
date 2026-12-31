@@ -217,12 +217,13 @@ import socket
 from buzz import Engine, claude_alert, project_folder
 
 ev = {"hook_event_name": "Stop", "cwd": r"d:\Projects\Test DAF\backend", "background_tasks": []}
-assert claude_alert(ev, "x") == ("Claude done", "x")
-assert claude_alert({**ev, "background_tasks": [{"type": "shell"}]}, "x")[0] == "Claude done"  # a server left running
+assert claude_alert(ev, "x") == ("x", "Claude Code is done")  # project on top, message in the body
+assert claude_alert(ev, "") == ("Claude Code", "Claude Code is done")
+assert claude_alert({**ev, "background_tasks": [{"type": "shell"}]}, "x")[1] == "Claude Code is done"  # a server left running
 assert claude_alert({**ev, "background_tasks": [{"type": "subagent"}]}, "x") is None
 assert claude_alert({**ev, "background_tasks": [{"type": "workflow"}]}, "x") is None
-assert claude_alert({"hook_event_name": "StopFailure"}, "x")[0] == "Claude stopped"
-assert claude_alert({"hook_event_name": "Notification"}, "x")[0] == "Claude needs you"
+assert claude_alert({"hook_event_name": "StopFailure"}, "x")[1] == "Claude Code stopped"
+assert claude_alert({"hook_event_name": "Notification"}, "x")[1] == "Claude Code needs you"
 assert claude_alert({"hook_event_name": "PreToolUse"}, "x") is None
 assert project_folder(ev, {"CLAUDE_PROJECT_DIR": r"d:\Projects\Test DAF"}) == "Test DAF"   # not "backend"
 assert project_folder(ev, {}) == "backend"

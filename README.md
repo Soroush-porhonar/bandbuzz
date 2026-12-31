@@ -24,7 +24,7 @@
 
 | While you are away... | ...your wrist tells you |
 |---|---|
-| A render, conversion or other long job is running | The program closed, so the job is done |
+| A command-line render, build or conversion is running | Its program closed |
 | You expect a reply in a chat inside Remote Desktop | Its "new message" sound played, even with no Windows notification |
 | [Claude Code](#claude-code) is working on a task | It finished, or it needs your approval or answer |
 | Your backup or script is running | Whatever it sends: `python buzz.py send "Backup" "finished"` |
@@ -69,7 +69,7 @@ Everything is set up in one window. No files to edit.
 |---|---|
 | **Sound recognition** | Press **Record...** and let the sound play, or add `.wav` files. BandBuzz compares what your speakers play with them, whatever the volume (85% similarity by default). By default it listens only to the Remote Desktop client, so music and calls elsewhere are ignored. |
 | **Windows notifications** | Every app or only the ones you name, with an optional keyword filter. The band shows the app and the message. |
-| **Program watcher** | Buzz when a program such as `blender.exe` or `handbrake.exe` closes. |
+| **Program watcher** | Buzz when a program you name closes, such as a command-line render or build. A program that stays open does not trigger it: use `send` for those. |
 | **Open to your tools** | Any script on the laptop can send an alert with one command. |
 
 ### Stays out of your way

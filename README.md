@@ -101,7 +101,7 @@ Everything is set up in one window. No files to edit. The card at the top always
 git clone https://github.com/Soroush-porhonar/bandbuzz.git
 cd bandbuzz
 pip install -r requirements.txt
-python gui.py          # or double-click BandBuzz.bat
+python gui.py          # or double-click BandBuzz.exe in this folder
 ```
 
 Updating an older copy? Run `pip install -r requirements.txt` again: the window needs one more package.

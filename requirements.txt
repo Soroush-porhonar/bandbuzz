@@ -14,3 +14,4 @@ arabic-reshaper
 python-bidi
 pystray
 pillow
+customtkinter==6.0.0

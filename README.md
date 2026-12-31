@@ -46,12 +46,16 @@ flowchart LR
 
 ## The app
 
-Everything is set up in one window. No files to edit.
+Everything is set up in one window. No files to edit. The card at the top always says whether the band is connected, and each of the five pages has its own colour.
+
+<p align="center">
+  <img src="assets/screenshot-home.png" alt="Home page: the band is connected, tiles for sounds, notifications and rules, media keys and recent activity" width="100%">
+</p>
 
 <table>
   <tr>
-    <td width="50%"><img src="assets/screenshot-sounds.png" alt="Sounds tab: recorded sounds, match score and the apps whose audio counts"></td>
-    <td width="50%"><img src="assets/screenshot-rules.png" alt="Rules tab: quiet hours, vibration patterns and watched programs"></td>
+    <td width="50%"><img src="assets/screenshot-sounds.png" alt="Sounds page: recorded sounds, matching sliders and the apps whose audio counts"></td>
+    <td width="50%"><img src="assets/screenshot-rules.png" alt="Rules page: quiet hours, vibration patterns and watched programs"></td>
   </tr>
   <tr>
     <td align="center"><b>Sounds</b>: record the ding you care about</td>
@@ -67,7 +71,7 @@ Everything is set up in one window. No files to edit.
 
 | Feature | What it does |
 |---|---|
-| **Sound recognition** | Press **Record...** and let the sound play, or add `.wav` files. BandBuzz compares what your speakers play with them, whatever the volume (85% similarity by default). By default it listens only to the Remote Desktop client, so music and calls elsewhere are ignored. |
+| **Sound recognition** | Press **Record** and let the sound play, or add `.wav` files. BandBuzz compares what your speakers play with them, whatever the volume (85% similarity by default). By default it listens only to the Remote Desktop client, so music and calls elsewhere are ignored. |
 | **Windows notifications** | Every app or only the ones you name, with an optional keyword filter. The band shows the app and the message. |
 | **Program watcher** | Buzz when a program you name closes, such as a command-line render or build. A program that stays open does not trigger it: use `send` for those. |
 | **Open to your tools** | Any script on the laptop can send an alert with one command. |
@@ -79,7 +83,7 @@ Everything is set up in one window. No files to edit.
 | **Quiet hours** | Nothing buzzes between the times you set, including across midnight. |
 | **Vibration patterns** | Single, double, triple, long or SOS per app or sound, so you know what it is without looking. |
 | **Tray app** | Close or minimize the window and it keeps working next to the clock. |
-| **Connection at a glance** | A green or red bar and tray icon show the link and the battery level. BandBuzz checks the band every 5 seconds and reconnects by itself. |
+| **Connection at a glance** | The card at the top and the tray icon turn green, red or grey and show the battery level. BandBuzz checks the band every 5 seconds and reconnects by itself. |
 
 ### More
 
@@ -100,13 +104,15 @@ pip install -r requirements.txt
 python gui.py          # or double-click BandBuzz.bat
 ```
 
+Updating an older copy? Run `pip install -r requirements.txt` again: the window needs one more package.
+
 1. **Free the band.** Remove it in the Mi Fit / Zepp Life phone app (a band talks to one device at a time). Don't pair it in Windows Bluetooth settings.
-2. **Pair.** **Find band...**, double-click your band, then **Pair (tap band)** and tap the band when it vibrates. Once per band. If it says `auth failed`, tap sooner and try again.
-3. **Test.** Press **Test buzz**.
-4. **Teach it a sound.** On the Sounds tab press **Record...**, then make the sound play within 60 s (up to 4 s long, music off). Or **Add...** `.wav` files.
+2. **Pair.** On the **Band** page press **Find band**, then **Use** next to your band, then **Pair (tap band)**, and tap the band when it vibrates. Once per band. If **Recent activity** on the **Home** page shows `auth failed`, tap sooner and try again.
+3. **Test.** Press **Test buzz** at the top.
+4. **Teach it a sound.** On the **Sounds** page press **Record**, then make the sound play within 60 s (up to 4 s long, music off). Or **Add file** to use a `.wav`.
 5. **Press Start.** From now on BandBuzz starts watching by itself each time you open it.
 
-Press **Stop** before using **Find band...**, **Band settings...** or **Pair**: the band takes one connection. **Test buzz** and the pattern buttons also work while running.
+Press **Stop** before finding, pairing or changing settings on the **Band** page: the band takes one connection. **Test buzz** and the pattern buttons also work while running.
 
 ## Connect your tools
 
@@ -157,7 +163,7 @@ Add this to `~/.claude/settings.json` with your own paths, next to any hooks you
 }
 ```
 
-For a different feel when it needs you, add `needs you=triple` as a vibration pattern on the Rules tab. A pattern vibrates without showing text.
+For a different feel when it needs you, add `needs you` with the **triple** pattern on the **Rules** page. A pattern vibrates without showing text.
 
 </details>
 
@@ -165,14 +171,14 @@ For a different feel when it needs you, add `needs you=triple` as a vibration pa
 
 `band.log` (next to the app) keeps every connect, disconnect and failed write with its time and reason. It holds no message text.
 
-If the bar says **Bluetooth hears nothing**, the search found no Bluetooth device at all, not even a neighbour's. If the band is near, shut the laptop down fully (hold **Shift** and click **Shut down**) and start it again.
+If the card at the top says **Bluetooth hears nothing**, the search found no Bluetooth device at all, not even a neighbour's. If the band is near, shut the laptop down fully (hold **Shift** and click **Shut down**) and start it again.
 
 ## Reference
 
 <details>
 <summary><b>Band settings from the PC</b></summary>
 
-**Band settings...** writes the settings that only an app can set. The band replies to each command, and BandBuzz logs the answer. All of them can be changed back from the same window. Clock sync is there too, because a reset band's clock is usually wrong.
+The **Band** page writes the settings that only an app can set, when you press **Apply to band**. The band replies to each command, and BandBuzz logs the answer. All of them can be changed back from the same page. Clock sync is there too, because a reset band's clock is usually wrong.
 
 </details>
 
@@ -210,7 +216,7 @@ No phone, no cloud, no account. BandBuzz talks to the band over Bluetooth and ta
 
 Ideas that fit: a daily Persian-date message, low-battery alerts for the band, start with Windows. Open an issue or a pull request.
 
-Run the tests with `python test_buzz.py` (no hardware needed).
+Run the tests with `python test_buzz.py` and `python test_gui.py` (no hardware needed; the second one opens the window for a few seconds).
 
 ## Credits
 

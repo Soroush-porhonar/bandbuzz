@@ -27,6 +27,7 @@ Some apps never show a Windows notification: a chat client inside a Remote Deskt
 | **Persian and Arabic text** | The band has no Arabic-script font in the table it reads for notifications. `fontpatch.py` builds a patched font, and BandBuzz joins and orders the letters and wraps the lines so the text reads right on a 1-inch screen. |
 | **Band settings from the PC** | Language, which items the band's menu shows (and in what order), 12/24 h clock, date, raise-wrist, wrist-twist, goal and "lost the laptop" vibrations, clock sync. One window, one **Apply** button. |
 | **Media keys** | Previous, play/pause, stop, next for whatever player is active on the laptop. |
+| **Connection at a glance** | A green or red bar (and tray icon) shows whether the band is connected, with its battery level. BandBuzz asks the band every 5 s, so a lost link shows in about 10 s and it reconnects by itself. |
 | **Lives in the tray** | Close or minimize the window and it hides next to the clock while the watcher keeps working. |
 | **No file editing** | Everything above is in the window and saves by itself. |
 
@@ -42,7 +43,7 @@ python gui.py          # or double-click BandBuzz.bat
 1. In the Mi Fit / Zepp Life phone app, remove the band (a band talks to one device at a time). Don't pair it in Windows Bluetooth settings.
 2. **Find band...**, double-click your band, then **Pair (tap band)** and tap the band when it vibrates. Once per band. If it says `auth failed`, tap the band sooner and try again.
 3. **Test buzz**.
-4. Sounds tab: **Record...** your sounds (click, then make the sound play within 60 s; up to 4 s long; keep music off), or **Add...** `.wav` files. Then press **Start**. Record also works while running.
+4. Sounds tab: **Record...** your sounds (click, then make the sound play within 60 s; up to 4 s long; keep music off), or **Add...** `.wav` files. Then press **Start**. Record also works while running. Once a band is chosen, BandBuzz starts watching by itself each time you open it.
 
 Press **Stop** before using **Find band...**, **Band settings...** or Pair: the band takes one connection. **Test buzz** and the pattern buttons also work while running.
 
@@ -86,6 +87,12 @@ Add this to `~/.claude/settings.json` with your own paths, next to any hooks you
 ```
 
 The band shows "Claude done", "Claude stopped" (usage limit or API error) or "Claude needs you", with the project folder's name. "Needs you" comes a few seconds after Claude asks, and not at all if you answer first. For a different feel, add `needs you=triple` as a vibration pattern on the Rules tab; a pattern vibrates without showing text.
+
+## If the band keeps disconnecting
+
+`band.log` (next to the app) keeps every connect, disconnect and failed write with its time and reason. It holds no message text.
+
+If the bar says **Bluetooth hears nothing**, the search found no Bluetooth device at all, not even a neighbour's. If the band is near, shut the laptop down fully (hold **Shift** and click **Shut down**) and start it again.
 
 ## Band settings
 

@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 
 import buzz
+buzz._bandlog.disabled = True  # tests must not write into the real band.log
 from buzz import Blip, Debounce, Matcher, band_text, to_sr
 
 
@@ -246,3 +247,79 @@ async def alerts():
 asyncio.run(alerts())
 buzz.send("nobody listens")  # BandBuzz closed: no error
 print("alerts ok")
+
+
+# the band link: a silent band is noticed, a stuck write drops the link
+class SilentBand:
+    """Answers twice, then nothing: no data and no error, like a link Windows has not missed yet."""
+    class services:
+        get_characteristic = staticmethod(lambda uuid: True)
+
+    def __init__(self):
+        self.answers = [b"\x0f\x50\x00", b"\x0f\x4f\x00"]
+
+    async def read_gatt_char(self, char):
+        if not self.answers:
+            await asyncio.sleep(100)
+        return self.answers.pop(0)
+
+    async def write_gatt_char(self, *a, **k):
+        await asyncio.sleep(100)
+
+
+async def link():
+    band, c = buzz.Band({}), SilentBand()
+    band.ready.set()
+    band.client, band.seen = c, time.monotonic()
+    assert band.connected
+    why = await asyncio.wait_for(band._watch(c, band.lost), 2)
+    assert why.startswith("no answer") and band.battery == 0x4F
+    band.seen -= 100
+    assert not band.connected, "old answers must not count"
+    await asyncio.wait_for(band.buzz(), 2)
+    assert band.lost.is_set(), "a stuck write drops the link"
+    old = band.lost = asyncio.Event()
+    buzz.WRITE_SEC = 0.5  # long enough to swap the link while the write hangs
+    stuck = asyncio.create_task(band.buzz())
+    await asyncio.sleep(0.1)
+    band.lost = new = asyncio.Event()  # keep() has reconnected meanwhile
+    await asyncio.wait_for(stuck, 2)
+    assert old.is_set() and not new.is_set(), f"a late failure must not drop the new link: {old.is_set()} {new.is_set()}"
+
+
+async def search():
+    """A missing band: tell "not here" apart from "this laptop hears nothing"."""
+    from types import SimpleNamespace as Dev
+    from bleak import BleakScanner
+    mine, other = Dev(address="aa:bb:cc:00:11:22", name=None), Dev(address="11:22:33:44:55:66", name=None)
+    heard, real = [], BleakScanner.find_device_by_filter
+
+    async def fake(wanted, timeout):
+        if heard is None:
+            raise OSError("Bluetooth is off")
+        return next((d for d in heard if wanted(d, None)), None)
+
+    BleakScanner.find_device_by_filter = fake
+    try:
+        cfg = {"band_mac": "AA:BB:CC:00:11:22"}
+        for heard, expected in ([other, mine], (mine, 1)), ([other], (None, 1)), ([], (None, 0)):
+            assert await buzz.find_band(cfg) == expected, expected
+        band = buzz.Band(cfg)
+        for heard, deaf in ([], True), ([other], False), ([], True), (None, False):
+            try:
+                await asyncio.wait_for(band.keep(), 0.2)  # one search, then keep() pauses
+            except asyncio.TimeoutError:
+                pass
+            assert band.deaf == deaf, (heard, band.deaf)
+    finally:
+        BleakScanner.find_device_by_filter = real
+
+
+import asyncio, time
+buzz._bandlog.disabled = True
+saved = buzz.LOG, buzz.HEARTBEAT_SEC, buzz.ANSWER_SEC, buzz.WRITE_SEC
+buzz.LOG, buzz.HEARTBEAT_SEC, buzz.ANSWER_SEC, buzz.WRITE_SEC = lambda s: None, 0.05, 0.05, 0.05
+asyncio.run(link())
+asyncio.run(search())
+buzz.LOG, buzz.HEARTBEAT_SEC, buzz.ANSWER_SEC, buzz.WRITE_SEC = saved
+print("band link ok")

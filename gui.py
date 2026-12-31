@@ -3,6 +3,7 @@ import asyncio
 import queue
 import re
 import shutil
+import socket
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
@@ -46,7 +47,7 @@ class Editor(ttk.LabelFrame):
     def __init__(self, parent, title, items, add, remove, entry=True, extra=()):
         super().__init__(parent, text=title, padding=6)
         self.items, self.add_fn, self.remove_fn = items, add, remove
-        self.lb = tk.Listbox(self, height=3, exportselection=False)
+        self.lb = tk.Listbox(self, height=2 if entry else 3, exportselection=False)
         self.lb.grid(row=0, column=0, columnspan=4, sticky="nsew")
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
@@ -201,16 +202,21 @@ def check(parent, label, key):
 # ---- layout ---------------------------------------------------------------
 root.columnconfigure(0, weight=1)
 root.rowconfigure(1, weight=1)
-root.rowconfigure(2, weight=1)
 top = ttk.Frame(root, padding=(10, 10, 10, 0))
 top.grid(row=0, column=0, sticky="ew")
 nb = ttk.Notebook(root)
-nb.grid(row=1, column=0, sticky="nsew", padx=10, pady=8)
+nb.grid(row=1, column=0, sticky="nsew", padx=10, pady=4)
 tabs = {}
 for name in ("Sounds", "Notifications", "Rules", "Media"):
-    tabs[name] = ttk.Frame(nb, padding=10)
+    tabs[name] = ttk.Frame(nb, padding=6)
     nb.add(tabs[name], text=name)
 
+bar = ttk.Frame(top)
+bar.pack(fill="x", pady=(0, 8))
+toggle = ttk.Button(bar, text="Start", style="Start.TButton")
+toggle.pack(side="right", fill="y", padx=(8, 0))
+banner = tk.Label(bar, font=("Segoe UI", 14, "bold"), fg="white", pady=8)  # filled by show_state
+banner.pack(side="left", fill="both", expand=True)
 band = ttk.LabelFrame(top, text="Mi Band", padding=8)
 band.pack(fill="x")
 band.columnconfigure((0, 1, 2, 3), weight=1)
@@ -237,8 +243,7 @@ find, pair, test, settings = (
 for i, b in enumerate((find, pair, test, settings)):
     b.grid(row=1, column=i, pady=(4, 0), sticky="ew")
 band_buttons = [find, pair, settings]  # these need Stop first
-ttk.Label(band, text="Pair once per band, then Test buzz. Empty address = auto-find.\n"
-          "While running, press Stop to find, pair or change band settings.",
+ttk.Label(band, text="Empty address = auto-find. Press Stop to find, pair or change settings.",
           foreground="gray").grid(row=2, column=0, columnspan=4, sticky="w")
 
 
@@ -384,29 +389,20 @@ for text, vk in [("Previous", 0xB1), ("Play / Pause", 0xB3), ("Stop", 0xB2), ("N
 
 bottom = ttk.Frame(root, padding=(10, 0, 10, 10))
 bottom.grid(row=2, column=0, sticky="nsew")
-head = ttk.Frame(bottom)
-head.pack(fill="x")
-status = tk.StringVar(value="Stopped")
-toggle = ttk.Button(head, text="Start", style="Start.TButton")
-toggle.pack(side="left")
-state_label = ttk.Label(head, textvariable=status, font=("Segoe UI", 11, "bold"), foreground="gray")
-state_label.pack(side="left", padx=12)
 log = tk.Text(bottom, height=4, state="disabled", relief="flat", background="#f5f6f8", font=("Consolas", 9))
-log.pack(fill="both", expand=True, pady=(8, 0))
+log.pack(fill="both", expand=True)
 
 
 def set_running(on):
     for b in band_buttons:
         b.state(["disabled"] if on else ["!disabled"])
     toggle.config(text="Stop" if on else "Start")
-    status.set("Running" if on else "Stopped")
-    state_label.config(foreground="#1a7f37" if on else "gray")
 
 
 def on_toggle():
     if engine.running:
         toggle.state(["disabled"])
-        status.set("Stopping...")
+        toggle.config(text="Stopping...")
 
         def stop():
             engine.stop()
@@ -430,11 +426,15 @@ def pump():
 
 
 # ---- tray icon: closing or minimizing hides the window; the watcher keeps running ----
+def tray_image(colour):
+    from PIL import Image, ImageDraw
+    img = Image.new("RGB", (64, 64), colour)
+    ImageDraw.Draw(img).ellipse((16, 16, 48, 48), fill="white")
+    return img
+
+
 def make_tray():
     import pystray
-    from PIL import Image, ImageDraw
-    img = Image.new("RGB", (64, 64), "#1f6feb")
-    ImageDraw.Draw(img).ellipse((16, 16, 48, 48), fill="white")
     show = lambda *_: root.after(0, lambda: (root.deiconify(), root.lift()))
 
     def quit_(icon, *_):
@@ -443,18 +443,60 @@ def make_tray():
         icon.stop()
         root.after(0, root.destroy)
 
-    icon = pystray.Icon("BandBuzz", img, "BandBuzz", pystray.Menu(
+    icon = pystray.Icon("BandBuzz", tray_image("#6e7781"), "BandBuzz", pystray.Menu(
         pystray.MenuItem("Show", show, default=True), pystray.MenuItem("Quit", quit_)))
     icon.run_detached()
     return icon
 
 
+def band_state():
+    """(text, colour) for the bar at the top and the tray icon."""
+    if not engine.running:
+        return "Not watching - press Start", "#6e7781"
+    b = engine.band
+    if b and b.connected:
+        battery = "" if b.battery is None else f"  -  battery {b.battery}%"
+        return "Band connected" + battery, "#1a7f37"
+    why = "Bluetooth hears nothing" if b and b.deaf else "trying again..."
+    return f"Band NOT connected - {why}", "#c62828"
+
+
+def show_state():
+    global shown
+    state = band_state()
+    if state != shown:
+        shown = state
+        banner.config(text=state[0], bg=state[1])
+        if tray:
+            tray.icon, tray.title = tray_image(state[1]), f"BandBuzz: {state[0]}"
+    root.after(500, show_state)
+
+
+def already_running():
+    """A watching BandBuzz holds the alert port; a second one would fight it for the band."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.bind(("127.0.0.1", buzz.PORT))
+            return False
+        except OSError:
+            return True
+
+
+tray = shown = None
 try:
-    make_tray()
+    tray = make_tray()
     root.protocol("WM_DELETE_WINDOW", root.withdraw)
     root.bind("<Unmap>", lambda e: root.after(0, root.withdraw) if e.widget is root and root.state() == "iconic" else None)
 except Exception as e:  # no tray available: behave like a normal window
     buzz.LOG(f"tray icon unavailable: {e!r}")
 
 pump()
+if already_running():
+    buzz.LOG("BandBuzz is already watching: look for its icon next to the clock")
+elif cfg["band_mac"]:  # a band was chosen: start watching right away
+    on_toggle()
+show_state()
+root.update_idletasks()  # now the wanted size is known
+fit = min(root.winfo_reqheight(), root.winfo_screenheight() - 80)  # title bar and taskbar
+root.geometry(f"{root.winfo_reqwidth()}x{fit}+40+0")  # the log must stay on screen
 root.mainloop()

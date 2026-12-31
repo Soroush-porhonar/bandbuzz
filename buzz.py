@@ -6,6 +6,7 @@ python buzz.py send TITLE [TEXT]   buzz from any script; `claude` does the same 
 import asyncio
 import collections
 import json
+import logging.handlers
 import os
 import secrets
 import socket
@@ -59,6 +60,8 @@ CHUNK_CHAR = "00000020-0000-3512-2118-0009af100700"  # Huami chunked transfer (t
 AUTH_CHAR = "00000009-0000-3512-2118-0009af100700"   # FEE1 service auth
 CONFIG_CHAR = "00000003-0000-3512-2118-0009af100700"  # band settings
 TIME_CHAR = "00002a2b-0000-1000-8000-00805f9b34fb"    # current time
+BATTERY_CHAR = "00000006-0000-3512-2118-0009af100700"  # byte 1 = battery percent
+HEARTBEAT_SEC, ANSWER_SEC, WRITE_SEC = 5, 5, 10  # how often the band is asked; time limits for it
 MENU_IDS = {"notifications": 1, "weather": 2, "activity": 3, "more": 4, "status": 5, "heart_rate": 6, "timer": 7, "nfc": 8}
 LANGUAGES = {"English": "en_US", "Chinese (simplified)": "zh_CN", "Spanish": "es_ES", "Russian": "ru_RU"}
 
@@ -515,18 +518,19 @@ def watch_audio(cfg, emit, stop, verbose):
 
 # ---- band -------------------------------------------------------------------
 async def find_band(cfg):
+    """-> (the band or None, how many other devices were heard while searching)."""
     from bleak import BleakScanner
-    if cfg["band_mac"]:
-        return cfg["band_mac"]
+    mac, others = cfg["band_mac"].lower(), set()
 
     def is_band(d, ad):
         n = (d.name or "").lower()
-        return "mi" in n and "band" in n
+        hit = d.address.lower() == mac if mac else "mi" in n and "band" in n
+        if not hit:
+            others.add(d.address)
+        return hit
 
-    d = await BleakScanner.find_device_by_filter(is_band, timeout=15)
-    if not d:
-        raise RuntimeError("Mi Band not found. Is it nearby, charged and unpaired from the phone?")
-    return d
+    # searching here, not inside BleakClient, is what lets us count the others
+    return await BleakScanner.find_device_by_filter(is_band, timeout=30 if mac else 15), len(others)
 
 
 async def authenticate(client, key, pair):
@@ -549,64 +553,128 @@ async def authenticate(client, key, pair):
     await client.stop_notify(AUTH_CHAR)
 
 
+_bandlog = logging.getLogger("bandbuzz.band")
+_bandlog.setLevel(logging.INFO)
+_bandlog.propagate = False
+_handler = logging.handlers.RotatingFileHandler(
+    HERE / "band.log", maxBytes=500_000, backupCount=1, encoding="utf-8", delay=True)
+_handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+_bandlog.addHandler(_handler)
+
+
+def band_log(msg):
+    """Connection events: shown in the window and kept in band.log. Never message text."""
+    LOG(msg)
+    _bandlog.info(msg)
+
+
 class Band:
-    """Keeps one BLE connection open; buzz() waits for it."""
+    """Keeps one BLE connection open and checks that it is alive; buzz() waits for it."""
 
     def __init__(self, cfg, pair=False):
         self.cfg, self.pair = cfg, pair
-        self.ready, self.client, self.chunk_no = asyncio.Event(), None, 0
+        self.ready, self.lost, self.client, self.chunk_no = asyncio.Event(), asyncio.Event(), None, 0
+        self.battery, self.seen = None, 0.0  # seen: when the band last answered
+        self.deaf = False  # the last search heard no Bluetooth device at all
+
+    @property
+    def connected(self):
+        """For the window. Turns False by itself if the checks stop, whatever Windows says."""
+        return self.ready.is_set() and time.monotonic() - self.seen < HEARTBEAT_SEC + ANSWER_SEC + 2
 
     async def keep(self):
         from bleak import BleakClient
         while True:
-            lost = asyncio.Event()
+            lost = self.lost = asyncio.Event()
+            deaf = False
             try:
-                target = await find_band(self.cfg)
+                band_log("connecting to the band...")
+                target, others = await find_band(self.cfg)
+                deaf = self.deaf = not (target or others)
+                if deaf:
+                    raise RuntimeError("this laptop's Bluetooth hears no device at all. If the band is near, "
+                                       "shut the laptop down fully (Shift + Shut down)")
+                if not target:
+                    raise RuntimeError(f"band not found, but {others} other devices heard: is it near, charged and not connected to the phone?")
                 async with BleakClient(target, disconnected_callback=lambda _: lost.set()) as c:
-                    await authenticate(c, bytes.fromhex(self.cfg["auth_key"]), self.pair)
-                    self.pair, self.client = False, c
-                    self.ready.set()
-                    LOG("band connected")
-                    await lost.wait()
+                    try:
+                        key = bytes.fromhex(self.cfg["auth_key"])
+                        await asyncio.wait_for(authenticate(c, key, self.pair), 100)  # includes waiting for a tap
+                        self.pair, self.client, self.seen = False, c, time.monotonic()
+                        self.ready.set()
+                        band_log("band connected")
+                        up = self.seen
+                        why = await self._watch(c, lost)
+                        band_log(f"band disconnected after {time.monotonic() - up:.0f} s: {why}")
+                    finally:
+                        self.ready.clear()  # before closing: closing a dead link can be slow
             except Exception as e:
-                LOG(f"band connection error: {e!r}")
-            self.ready.clear()
-            LOG("band disconnected, retrying")
+                self.deaf = deaf  # a search that failed outright (Bluetooth off) is not "hears nothing"
+                band_log(f"band connection error: {e!r}")
             await asyncio.sleep(2)
 
-    async def buzz(self):
+    async def _watch(self, c, lost):
+        """Ask the band for its battery every few seconds; return why the link is dead.
+        Windows can take very long to report a lost link, so silence counts as lost."""
+        char = BATTERY_CHAR if c.services.get_characteristic(BATTERY_CHAR) else TIME_CHAR
+        while not lost.is_set():
+            try:
+                data = await asyncio.wait_for(c.read_gatt_char(char), ANSWER_SEC)
+            except Exception as e:
+                return f"no answer from the band ({e!r})"
+            self.seen = time.monotonic()
+            if char == BATTERY_CHAR and len(data) > 1 and data[1] != self.battery:
+                self.battery = data[1]
+                band_log(f"band battery {self.battery}%")
+            try:
+                await asyncio.wait_for(lost.wait(), HEARTBEAT_SEC)
+            except asyncio.TimeoutError:
+                pass
+        return "Windows or a failed write reported the link lost"
+
+    async def _use(self, what, job):
+        """Wait for the link, then run job(client). A write that fails or hangs means the link is dead."""
+        if not self.ready.is_set():
+            band_log(f"{what}: waiting for the band")
         try:
             await asyncio.wait_for(self.ready.wait(), 60)  # cold connect 10+ s, plus a tap when pairing
-            await self.client.write_gatt_char(ALERT_CHAR, b"\x02", response=False)
+        except asyncio.TimeoutError:
+            band_log(f"{what} dropped: no connection for 60 s")
+            return
+        client, lost = self.client, self.lost  # this connection: a late failure must not drop the next one
+        try:
+            await asyncio.wait_for(job(client), WRITE_SEC)
+            band_log(f"{what} sent to the band")
         except Exception as e:
-            LOG(f"buzz failed: {e!r}")
+            band_log(f"{what} failed: {e!r}")
+            lost.set()
+
+    async def buzz(self):
+        await self._use("buzz", lambda c: c.write_gatt_char(ALERT_CHAR, b"\x02", response=False))
 
     async def vibrate(self, name):
-        try:
-            await asyncio.wait_for(self.ready.wait(), 60)
+        async def job(c):
             for on, off in PATTERNS[name]:
-                await self.client.write_gatt_char(ALERT_CHAR, b"\x02", response=False)
+                await c.write_gatt_char(ALERT_CHAR, b"\x02", response=False)
                 await asyncio.sleep(on / 1000)
-                await self.client.write_gatt_char(ALERT_CHAR, b"\x00", response=False)
+                await c.write_gatt_char(ALERT_CHAR, b"\x00", response=False)
                 await asyncio.sleep(off / 1000)
-        except Exception as e:
-            LOG(f"vibrate failed: {e!r}")
+        await self._use(f"{name} vibration", job)
 
     async def notify(self, title, body, via="alert"):
         """Show a text message on the band (format copied from Gadgetbridge). via: chunk | alert (0x2A46)."""
         title, body = band_text(title, body)
-        try:
-            await asyncio.wait_for(self.ready.wait(), 60)
+
+        async def job(c):
             if via == "alert":
-                await self.client.write_gatt_char(NEW_ALERT_CHAR, notification_payload(title, body), response=True)  # 2A46 is write-with-response only
+                await c.write_gatt_char(NEW_ALERT_CHAR, notification_payload(title, body), response=True)  # 2A46 is write-with-response only
                 return
-            char = self.client.services.get_characteristic(CHUNK_CHAR)
-            size = max(self.client.mtu_size - 3 - 3, 17)  # ATT overhead + 3-byte chunk header
-            for c in chunks(notification_payload(title, body), size, self.chunk_no):
-                await self.client.write_gatt_char(char, c, response="write-without-response" not in char.properties)
+            char = c.services.get_characteristic(CHUNK_CHAR)
+            size = max(c.mtu_size - 3 - 3, 17)  # ATT overhead + 3-byte chunk header
+            for part in chunks(notification_payload(title, body), size, self.chunk_no):
+                await c.write_gatt_char(char, part, response="write-without-response" not in char.properties)
                 self.chunk_no = (self.chunk_no + 1) & 0xFF
-        except Exception as e:
-            LOG(f"notify failed: {e!r}")
+        await self._use("text alert", job)
 
 
 async def test_once(cfg, pair=False):
@@ -772,6 +840,7 @@ class Engine:
         class Inbox(asyncio.DatagramProtocol):
             def datagram_received(inbox, data, addr):
                 title, _, body = data.decode(errors="replace").partition("\n")
+                band_log("alert received from another program")
                 q.put_nowait((title or "BandBuzz", body))
 
         try:
@@ -793,13 +862,13 @@ class Engine:
                 asyncio.create_task(self._sends(q))]
         threading.Thread(target=audio_worker, daemon=True, args=(
             self.cfg, lambda why: loop.call_soon_threadsafe(q.put_nowait, why), stop, True)).start()
-        LOG("running")
+        band_log("watching started")
         deb = Debounce(0)
         try:
             while True:
                 why = await q.get()
                 if in_quiet(self.cfg, time.localtime()):
-                    LOG(f"quiet hours, skipped: {why!r}")
+                    band_log("alert skipped: quiet hours")
                     continue
                 deb.sec = self.cfg["debounce_sec"]
                 if deb.allow(time.monotonic()):
@@ -812,7 +881,10 @@ class Engine:
                         await band.notify(title, body)
                     else:
                         await band.buzz()
+                else:
+                    band_log("alert skipped: too soon after the last buzz")
         finally:
+            band_log("watching stopped")
             stop.set()
             for j in jobs:
                 j.cancel()
